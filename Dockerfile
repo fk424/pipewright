@@ -35,7 +35,7 @@ RUN go build \
 RUN mkdir -p /data
 
 # ---- 运行镜像 ----
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM docker:cli
 COPY --from=build /pipewright /pipewright
 COPY --from=build /app/LICENSE /app/THIRD_PARTY_NOTICES /licenses/
 COPY --from=build --chown=65532:65532 /data /data
