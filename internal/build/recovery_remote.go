@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
+	"os"
 	"path"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,6 +28,56 @@ type recoveryRemoteDriver struct {
 	mu        sync.Mutex
 	shared    map[string]string
 	resources map[string]remoteResource
+}
+
+// Build uploads the local context before invoking Docker on the runner.
+// Driver.Build receives controller paths, so forwarding it directly would
+// make a remote build read a path that only exists on the controller.
+func (d *recoveryRemoteDriver) Build(ctx context.Context, contextDir, dockerfile, localTag string, buildArgs, secretArgs []string, onLine func(string, string)) (int, error) {
+	remoteWS := d.buildWorkspace(contextDir)
+	if err := d.createWorkspace(ctx, remoteWS); err != nil {
+		return -1, err
+	}
+	remoteTar := remoteWS + ".tar.gz"
+	if err := uploadWorkspace(ctx, d.target, d.serverID, contextDir, remoteTar); err != nil {
+		return -1, err
+	}
+	defer func() {
+		_, _ = d.target.Exec(context.WithoutCancel(ctx), d.serverID, []string{"rm", "-rf", "--", remoteWS, remoteTar})
+	}()
+	out, err := d.target.Exec(ctx, d.serverID, []string{"tar", "-xzf", remoteTar, "-C", remoteWS})
+	if err != nil || out == nil || out.ExitCode != 0 {
+		if err == nil {
+			err = fmt.Errorf("remote build context extraction failed")
+		}
+		return -1, err
+	}
+	remoteDockerfile := dockerfile
+	if rel, relErr := filepath.Rel(contextDir, dockerfile); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		remoteDockerfile = path.Join(remoteWS, filepath.ToSlash(rel))
+	} else {
+		// Docker permits -f to point outside a subdirectory context. Upload
+		// that file explicitly instead of passing a controller-only path.
+		file, openErr := os.Open(dockerfile)
+		if openErr != nil {
+			return -1, openErr
+		}
+		remoteDockerfile = path.Join(remoteWS, ".pipewright-Dockerfile")
+		uploadErr := d.target.Upload(ctx, d.serverID, file, remoteDockerfile)
+		closeErr := file.Close()
+		if uploadErr != nil {
+			return -1, uploadErr
+		}
+		if closeErr != nil {
+			return -1, closeErr
+		}
+	}
+	return d.Driver.Build(ctx, remoteWS, remoteDockerfile, localTag, buildArgs, secretArgs, onLine)
+}
+
+func (d *recoveryRemoteDriver) buildWorkspace(contextDir string) string {
+	h := sha256.Sum256([]byte(d.serverID + "\x00" + contextDir))
+	return recoveryRemoteWorkspaceRoot + "/build-" + hex.EncodeToString(h[:8])
 }
 
 func (d *recoveryRemoteDriver) RunToolchain(ctx context.Context, image, hostDir, workdir string, env, cmd []string, res pipeline.Resource, opts ToolchainRunOptions, onLine func(string, string)) (code int, runErr error) {

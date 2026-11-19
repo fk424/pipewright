@@ -296,10 +296,6 @@ func (b *Builder) runRecoveryStage(ctx context.Context, r *run.Run, stage pipeli
 			if jb.Type == pipeline.KubernetesJobType {
 				return copyBuilder.runKubernetesJob(nodeCtx, r, jb, recorder)
 			}
-			if _, remote := b.driver.(*recoveryRemoteDriver); remote && !isScriptJob(jb.Type) && jb.Type != "git_source" {
-				recorder.RecordExecution(run.ExecutionStub)
-				return nil
-			}
 			switch {
 			case isScriptJob(jb.Type):
 				var e error

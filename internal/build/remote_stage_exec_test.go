@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -109,6 +111,36 @@ func TestStageExecutorDispatchesToRemote(t *testing.T) {
 	}
 	if bytes.Contains(tgt.uploaded, []byte(gitTokenSecret)) {
 		t.Fatal("git token 泄漏进上传内容!")
+	}
+}
+
+func TestRecoveryRemoteDriverBuildIsReal(t *testing.T) {
+	workspace := t.TempDir()
+	dockerfile := filepath.Join(workspace, "Dockerfile")
+	if err := os.WriteFile(dockerfile, []byte("FROM alpine:3.20\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	driver := &recordingDriver{}
+	target := &fakeRemoteTarget{}
+	remote := &recoveryRemoteDriver{
+		Driver:   driver,
+		target:   target,
+		serverID: "srv-build",
+	}
+	if code, err := remote.Build(context.Background(), workspace, dockerfile, "pipewright/test:abc1234", nil, nil, nil); err != nil || code != 0 {
+		t.Fatalf("remote build: code=%d err=%v", code, err)
+	}
+	if driver.buildCount != 1 {
+		t.Fatalf("remote build must invoke Driver.Build once, got %d", driver.buildCount)
+	}
+	if !strings.HasPrefix(driver.buildDir, recoveryRemoteWorkspaceRoot+"/") {
+		t.Fatalf("build context was not remote: %q", driver.buildDir)
+	}
+	if !strings.HasPrefix(driver.buildFile, driver.buildDir+"/") {
+		t.Fatalf("dockerfile was not mapped into remote context: %q", driver.buildFile)
+	}
+	if len(target.uploaded) == 0 {
+		t.Fatal("remote build must upload the build context")
 	}
 }
 

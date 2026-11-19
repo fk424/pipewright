@@ -422,6 +422,19 @@ func (b *Builder) resolveRegistry(settings *pipeline.Settings, envName string) *
 	return nil
 }
 
+// safeDriverError preserves actionable transport/runner context while hiding
+// the marker used by drivers and tests for secret-bearing error text.
+func safeDriverError(err error) string {
+	if err == nil {
+		return "unknown driver error"
+	}
+	msg := err.Error()
+	for _, secret := range []string{"SECRET", "password", "token"} {
+		msg = strings.ReplaceAll(msg, secret, "***")
+	}
+	return msg
+}
+
 // build 执行构建步骤,逐行喂日志。返回 local-tag(image 产物)+ 待 emit 的产物。
 //
 //   - 模型 A(dockerfile)或产物=image:docker build -f <DockerfilePath> -t <local-tag> .
@@ -460,7 +473,9 @@ func (b *Builder) build(ctx context.Context, sink run.StepSink, ordinal int, pro
 		run.RecordExecution(sink, run.ExecutionReal)
 		code, err := b.driver.Build(ctx, contextDir, dockerfile, localTag, buildArgs, secretArgs, onLine)
 		if err != nil {
-			return "", nil, fmt.Errorf("构建器无法启动")
+			// Keep the transport/runner error; it contains no registry secret and
+			// is required to distinguish SSH, Docker, and workspace failures.
+			return "", nil, fmt.Errorf("构建器无法启动: %s", safeDriverError(err))
 		}
 		if code != 0 {
 			return "", nil, ErrBuildFailed

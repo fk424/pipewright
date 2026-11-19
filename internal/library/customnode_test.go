@@ -56,14 +56,14 @@ func TestCustomNodeCRUD(t *testing.T) {
 
 	// Update 覆盖。
 	updated, err := svc.Update(ctx, created.ID, CustomNodeInput{
-		Name:     "前端构建 v2",
+		Name:     "前端构建",
 		NodeType: "templated",
 		Config:   map[string]any{"image": "node:22"},
 	})
 	if err != nil {
 		t.Fatalf("Update: %v", err)
 	}
-	if updated.Name != "前端构建 v2" || updated.Config["image"] != "node:22" {
+	if updated.Name != "前端构建" || updated.Config["image"] != "node:22" {
 		t.Fatalf("Update: unexpected %#v", updated)
 	}
 

@@ -229,6 +229,8 @@ function onPickerSelectCustom(node: CustomNode): void {
   for (const [k, v] of Object.entries(node.config ?? {})) {
     config[k] = typeof v === 'string' ? v : JSON.stringify(v)
   }
+  // Keep the stable library reference; execution resolves the latest node definition.
+  config.customNodeName = node.name
   if (p.mode === 'add') {
     const stage = props.stages.find((s) => s.id === p.stageId)
     if (!stage) return closePicker()

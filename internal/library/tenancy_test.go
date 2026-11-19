@@ -224,8 +224,8 @@ func TestTenantReusableAssetsHaveTypedScopesAndTeamLocalNames(t *testing.T) {
 				}
 			}
 			if kind == "custom_node" {
-				if _, e = nodes.Update(tenancy.WithActor(ctx, admin.Actor, other.ID), foreign, CustomNodeInput{Name: "Outside", NodeType: "script"}); e != nil {
-					t.Fatal("admin rename used current team's namespace", e)
+				if _, e = nodes.Update(tenancy.WithActor(ctx, admin.Actor, other.ID), foreign, CustomNodeInput{Name: "Shared", NodeType: "script"}); e != nil {
+					t.Fatal("admin update used current team's namespace", e)
 				}
 			}
 			if e = accounts.Logout(ctx, login.Token); e != nil {

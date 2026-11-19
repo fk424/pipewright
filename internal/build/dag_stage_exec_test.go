@@ -45,15 +45,18 @@ func (r *fakeReporter) JobReporter(string) dagrun.StageReporter { return r }
 
 // recordingDriver 记录 RunToolchain 调用并按配置回退码/日志(其余 Driver 方法不应被调到)。
 type recordingDriver struct {
-	code      int
-	emit      []string
-	gotImage  string
-	gotCmd    []string
-	gotWork   string
-	gotEnv    []string
-	gotRes    pipeline.Resource
-	gotOpts   ToolchainRunOptions
-	callCount int
+	code       int
+	emit       []string
+	gotImage   string
+	gotCmd     []string
+	gotWork    string
+	gotEnv     []string
+	gotRes     pipeline.Resource
+	gotOpts    ToolchainRunOptions
+	callCount  int
+	buildCount int
+	buildDir   string
+	buildFile  string
 }
 
 func (d *recordingDriver) Binary() string { return "fake" }
@@ -70,8 +73,11 @@ func (d *recordingDriver) RunToolchain(_ context.Context, image, _, workdir stri
 	}
 	return d.code, nil
 }
-func (d *recordingDriver) Build(context.Context, string, string, string, []string, []string, func(string, string)) (int, error) {
-	panic("Build not expected")
+func (d *recordingDriver) Build(_ context.Context, contextDir, dockerfile, _ string, _ []string, _ []string, _ func(string, string)) (int, error) {
+	d.buildCount++
+	d.buildDir = contextDir
+	d.buildFile = dockerfile
+	return d.code, nil
 }
 func (d *recordingDriver) Tag(context.Context, string, string, func(string, string)) (int, error) {
 	panic("Tag not expected")

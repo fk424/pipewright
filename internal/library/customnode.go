@@ -63,6 +63,7 @@ type CustomNodeService interface {
 	List(ctx context.Context) ([]CustomNode, error)
 	// Get 返回单个自定义节点;不存在 → ErrCustomNodeNotFound。
 	Get(ctx context.Context, id string) (*CustomNode, error)
+	GetByName(ctx context.Context, name string) (*CustomNode, error)
 	// Create 校验(名称 + 类型非空)→ 持久化 config 快照 → 回读。名称重复 → ErrCustomNodeNameTaken。
 	Create(ctx context.Context, in CustomNodeInput) (*CustomNode, error)
 	// Update 同 Create 的校验/持久化,按 id 覆盖;不存在 → ErrCustomNodeNotFound。
@@ -124,6 +125,22 @@ func (s *customNodeService) Get(ctx context.Context, id string) (*CustomNode, er
 	return n, err
 }
 
+func (s *customNodeService) GetByName(ctx context.Context, name string) (*CustomNode, error) {
+	predicate, err := tenancy.QueryPredicate(ctx, s.db, "custom_node.read", "custom_nodes.id")
+	if err != nil {
+		return nil, err
+	}
+	args := append([]any{strings.TrimSpace(name)}, predicate.Args...)
+	row := configstate.Queryer(ctx, s.db).QueryRowContext(ctx,
+		`SELECT id, name, description, node_type, summary, config_json, created_at, updated_at
+		 FROM custom_nodes WHERE name = ? AND `+predicate.SQL, args...)
+	n, err := scanCustomNode(row)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, ErrCustomNodeNotFound
+	}
+	return n, err
+}
+
 func (s *customNodeService) create(ctx context.Context, in CustomNodeInput) (*CustomNode, error) {
 	id := uuid.NewString()
 	if err := tenancy.CheckNew(ctx, s.db, "custom_node.create", "custom_node", id); err != nil {
@@ -136,7 +153,6 @@ func (s *customNodeService) create(ctx context.Context, in CustomNodeInput) (*Cu
 	if err != nil {
 		return nil, err
 	}
-
 	namespace, err := availableName(ctx, s.db, "custom_nodes", id, name, ErrCustomNodeNameTaken)
 	if err != nil {
 		return nil, err
@@ -175,7 +191,6 @@ func (s *customNodeService) update(ctx context.Context, id string, in CustomNode
 	if err != nil {
 		return nil, err
 	}
-
 	if _, err = availableName(ctx, s.db, "custom_nodes", id, name, ErrCustomNodeNameTaken); err != nil {
 		return nil, err
 	}
@@ -211,6 +226,39 @@ func (s *customNodeService) delete(ctx context.Context, id string) error {
 		return ErrCustomNodeNotFound
 	}
 	return removeOwnership(ctx, s.db, "custom_node", strings.TrimSpace(id))
+}
+
+// ResolveReferences expands named custom-node references immediately before execution.
+// Jobs without customNodeName retain their legacy snapshot behavior.
+func ResolveReferences(ctx context.Context, svc CustomNodeService, spec *pipeline.Spec) error {
+	if svc == nil || spec == nil {
+		return nil
+	}
+	for si := range spec.Stages {
+		for ji := range spec.Stages[si].Jobs {
+			job := &spec.Stages[si].Jobs[ji]
+			name, _ := job.Config["customNodeName"].(string)
+			name = strings.TrimSpace(name)
+			if name == "" {
+				continue
+			}
+			node, err := svc.GetByName(ctx, name)
+			if err != nil {
+				return fmt.Errorf("custom node %q: %w", name, err)
+			}
+			merged := make(map[string]any, len(node.Config)+1)
+			for k, v := range node.Config {
+				merged[k] = v
+			}
+			merged["customNodeName"] = name
+			job.Config = merged
+			job.Type = node.NodeType
+			if strings.TrimSpace(job.Summary) == "" {
+				job.Summary = node.Summary
+			}
+		}
+	}
+	return nil
 }
 
 // validateCustomNode 校验名称 + 类型非空,返回 trim 后名称/类型 + config 快照 JSON(nil 补 {})。
