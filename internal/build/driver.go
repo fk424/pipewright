@@ -154,6 +154,13 @@ type Driver interface {
 	InspectImage(ctx context.Context, ref string) (digest string, sizeBytes int64, err error)
 }
 
+// WorkspaceBuilder is an optional extension for remote drivers. It receives
+// the complete source workspace so relative Dockerfile and COPY/ADD paths
+// retain the same layout as they had on the controller.
+type WorkspaceBuilder interface {
+	BuildWorkspace(ctx context.Context, workspace, contextDir, dockerfile, localTag string, buildArgs, secretArgs []string, onLine func(string, string)) (int, error)
+}
+
 // DetectDriver 探测容器 CLI(取 PATH 首个可用),返回默认 shellDriver。
 // 全部不可用 → ErrNoContainerCLI(供 main/Builder 据此降级,诚实不假装)。
 // cmdr 为 nil 时用默认 execCommander(生产路径);测试注入 fake。

@@ -144,6 +144,25 @@ func TestRecoveryRemoteDriverBuildIsReal(t *testing.T) {
 	}
 }
 
+func TestRecoveryRemoteDriverResolvesRelativeDockerfile(t *testing.T) {
+	workspace := t.TempDir()
+	if err := os.WriteFile(filepath.Join(workspace, "Dockerfile"), []byte("FROM alpine:3.20\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	driver := &recordingDriver{}
+	remote := &recoveryRemoteDriver{
+		Driver:   driver,
+		target:   &fakeRemoteTarget{},
+		serverID: "srv-build",
+	}
+	if code, err := remote.Build(context.Background(), workspace, "Dockerfile", "pipewright/test:abc1234", nil, nil, nil); err != nil || code != 0 {
+		t.Fatalf("remote build: code=%d err=%v", code, err)
+	}
+	if driver.buildFile != filepath.Join(driver.buildDir, "Dockerfile") {
+		t.Fatalf("relative Dockerfile was not resolved in remote context: dir=%q file=%q", driver.buildDir, driver.buildFile)
+	}
+}
+
 func TestStageExecutorLocalWhenNoRunner(t *testing.T) {
 	local := &recordingDriver{}
 	b := newRemoteTestBuilder(local)

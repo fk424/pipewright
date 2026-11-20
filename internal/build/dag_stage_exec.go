@@ -497,7 +497,7 @@ func (b *Builder) runStageJobsDAG(
 				}
 				return nil
 			case isBuildImageJob(jb.Type):
-				return b.runBuildImageJobIsolated(ctx, jsink, jrep, r, jb, stage, proj, settings, hasPushJob)
+				return b.runBuildImageJobIsolated(ctx, jsink, jrep, r, jb, stage, proj, settings, false)
 			case isDeployJob(jb.Type):
 				return b.runDeployJobWithEnvironment(ctx, jrep, jb, r.ID, r.Trigger.Params, settings, r.Trigger.ResolvedEnvironment, stage)
 			case strings.TrimSpace(jb.Type) == "push_image":
@@ -674,7 +674,7 @@ func (b *Builder) runBuildImageJobIsolated(
 		return err
 	}
 	defer cleanup()
-	return b.runBuildImageJob(ctx, sink, rep, jb, stage.Name, proj, settings, r.Trigger.ResolvedEnvironment, r.Trigger.Branch, ws, commitTag, imageBuildConsumedByPush(stage, jb), imageJobLocalTag(proj, r.ID, stage.ID, jb.ID, commitTag), stage.ID)
+	return b.runBuildImageJob(ctx, sink, rep, jb, stage.Name, proj, settings, r.Trigger.ResolvedEnvironment, r.Trigger.Branch, ws, commitTag, hasPushJob || imageBuildConsumedByPush(stage, jb), imageJobLocalTag(proj, r.ID, stage.ID, jb.ID, commitTag), stage.ID)
 }
 
 // runDeployJob 执行一个 deploy_ssh 节点:把本 run 已产出的产物经 SSH 部署到节点配置的目标机

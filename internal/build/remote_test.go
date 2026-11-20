@@ -3,6 +3,8 @@ package build
 import (
 	"context"
 	"errors"
+	"io"
+	"strings"
 	"testing"
 
 	"github.com/huangchengsir/pipewright/internal/pipeline"
@@ -15,6 +17,36 @@ type fakeRemoteExecer struct {
 	gotCmds     [][]string
 	result      *target.ExecResult
 	err         error
+}
+
+type stdinRemoteExecer struct {
+	fakeRemoteExecer
+	input string
+	cmd   []string
+}
+
+func (f *stdinRemoteExecer) ExecWithStdin(_ context.Context, _ string, cmd []string, input io.Reader) (*target.ExecResult, error) {
+	f.cmd = cmd
+	data, err := io.ReadAll(input)
+	if err != nil {
+		return nil, err
+	}
+	f.input = string(data)
+	return &target.ExecResult{Stdout: f.input, Stderr: f.input, ExitCode: 0}, nil
+}
+
+func TestSSHCommanderLoginUsesStdinWithoutLeakingOutput(t *testing.T) {
+	f := &stdinRemoteExecer{}
+	var lines []string
+	code, err := NewRemoteCommander(f, "srv-1").Stream(context.Background(), "docker", []string{"login", "registry.example", "--password-stdin"}, "private-login-value", func(_, line string) {
+		lines = append(lines, line)
+	})
+	if err != nil || code != 0 || f.input != "private-login-value" || len(lines) != 0 {
+		t.Fatalf("stdin login result: code=%d err=%v lines=%v", code, err, lines)
+	}
+	if strings.Contains(strings.Join(f.cmd, " "), f.input) || len(f.gotCmds) != 0 {
+		t.Fatal("login secret must only be sent via stdin")
+	}
 }
 
 func (f *fakeRemoteExecer) Exec(_ context.Context, serverID string, cmd []string) (*target.ExecResult, error) {
@@ -140,6 +172,30 @@ func TestNewRemoteDriverUsesRemoteCommander(t *testing.T) {
 	drv2 := NewRemoteDriver(f, "srv-2", "podman")
 	if drv2.Binary() != "podman" {
 		t.Fatalf("Binary = %q, want podman", drv2.Binary())
+	}
+}
+
+func TestRemoteDockerBuildDisablesDefaultAttestations(t *testing.T) {
+	f := &fakeRemoteExecer{result: &target.ExecResult{ExitCode: 0}}
+	driver := NewRemoteDriver(f, "srv-1", "docker")
+	code, err := driver.Build(context.Background(), "/tmp/source", "Dockerfile", "pipewright/test:one", nil, nil, nil)
+	if err != nil || code != 0 {
+		t.Fatalf("build: code=%d err=%v", code, err)
+	}
+	if len(f.gotCmds) != 1 || len(f.gotCmds[0]) < 4 || f.gotCmds[0][0] != "env" || f.gotCmds[0][1] != "BUILDX_NO_DEFAULT_ATTESTATIONS=1" || f.gotCmds[0][2] != "docker" || f.gotCmds[0][3] != "build" {
+		t.Fatalf("remote build must disable default attestations: %v", f.gotCmds)
+	}
+	if !cmdContainsPair(f.gotCmds[0], "-f", "/tmp/source/Dockerfile") {
+		t.Fatalf("Dockerfile context changed: %v", f.gotCmds[0])
+	}
+	if len(f.gotCmds[0]) == 0 || f.gotCmds[0][len(f.gotCmds[0])-1] != "/tmp/source" {
+		t.Fatalf("source context changed: %v", f.gotCmds[0])
+	}
+	// Other remote operations, including the separate tag and push, keep their
+	// existing command shape.
+	_, _ = driver.Push(context.Background(), "registry.example/test:one", nil)
+	if len(f.gotCmds) != 2 || f.gotCmds[1][0] != "docker" || f.gotCmds[1][1] != "push" {
+		t.Fatalf("push command changed: %v", f.gotCmds)
 	}
 }
 

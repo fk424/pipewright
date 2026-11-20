@@ -68,6 +68,33 @@ func TestPinnedUploadTransportDrainsExcessOutputWithinBudget(t *testing.T) {
 		t.Fatal("upload transport did not close")
 	}
 }
+
+func TestExecWithStdinUsesApprovedSSH(t *testing.T) {
+	ctx := context.Background()
+	db := testDB(t)
+	v := vault.New(db, testMasterKey())
+	cred, err := v.Create(vault.CreateInput{Name: "stdin-runner", Type: vault.TypeSSHPassword, Secret: leakMarker})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &pinnedCapture{}
+	d.res = &ExecResult{ExitCode: 0}
+	s := New(db, v, d)
+	srv, err := s.Create(ctx, CreateInput{Name: "stdin-runner", Host: "::1", User: "deploy", CredentialID: cred.ID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	execer, ok := s.(interface {
+		ExecWithStdin(context.Context, string, []string, io.Reader) (*ExecResult, error)
+	})
+	if !ok {
+		t.Fatal("target service does not expose internal stdin execution")
+	}
+	result, err := execer.ExecWithStdin(ctx, srv.ID, []string{"docker", "login", "registry.example", "--password-stdin"}, strings.NewReader("registry-secret"))
+	if err != nil || result == nil || result.ExitCode != 0 || d.uploadCalls != 1 {
+		t.Fatalf("stdin execution failed: result=%v err=%v calls=%d", result, err, d.uploadCalls)
+	}
+}
 func TestPinnedBuildDeadlineAndUploadFreezeConnection(t *testing.T) {
 	ctx := context.Background()
 	db := testDB(t)

@@ -215,6 +215,14 @@ func (b *Builder) pushImageTarget(ctx context.Context, sink run.StepSink, ordina
 			if ctx.Err() != nil {
 				return "", "", run.ErrCanceled
 			}
+			if err != nil {
+				// SSH errors can contain remote output. Never forward those bytes
+				// after sending a registry password via stdin.
+				if errors.Is(err, ErrRemoteStdinUnsupported) {
+					return "", "", errors.New("registry login transport unavailable: remote stdin unsupported")
+				}
+				return "", "", errors.New("registry login transport failed")
+			}
 			return "", "", errors.New("registry login failed")
 		}
 	}

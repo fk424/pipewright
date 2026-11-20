@@ -25,6 +25,42 @@ func (s *service) ExecPinned(ctx context.Context, approved ConnectionSnapshot, c
 	return s.execApproved(ctx, approved, cmd, limits, 30*time.Minute, 256, 32<<10)
 }
 
+// ExecWithStdin sends sensitive input over the SSH session's stdin, never in
+// argv. It is reserved for internal runner commands (not exposed over HTTP).
+func (s *service) ExecWithStdin(ctx context.Context, serverID string, cmd []string, stdin io.Reader) (*ExecResult, error) {
+	if stdin == nil || len(cmd) == 0 || len(cmd) > 64 {
+		return nil, errors.New("target: invalid stdin command")
+	}
+	for _, arg := range cmd {
+		if len(arg) > 16<<10 || strings.ContainsRune(arg, 0) {
+			return nil, errors.New("target: invalid stdin command")
+		}
+	}
+	runner, ok := s.dialer.(limitedStdinRunner)
+	if !ok {
+		return nil, ErrLimitedUnavailable
+	}
+	approved, err := s.Capture(ctx, serverID)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+	defer cancel()
+	var result *LimitedResult
+	err = s.withApprovedSSH(ctx, approved, func(addr string, cfg SSHConfig) error {
+		var runErr error
+		result, runErr = runner.RunLimitedWithStdin(ctx, addr, cfg, cmd, stdin, ExecutionLimits{Bytes: 4096, Lines: 40})
+		return runErr
+	})
+	if err != nil {
+		return nil, err
+	}
+	if result == nil {
+		return nil, ErrLimitedUnavailable
+	}
+	return &ExecResult{Stdout: result.Stdout, Stderr: result.Stderr, ExitCode: result.ExitCode}, nil
+}
+
 func (s *service) UploadPinned(ctx context.Context, approved ConnectionSnapshot, content io.Reader, remotePath string) error {
 	if content == nil || strings.TrimSpace(remotePath) == "" || len(remotePath) > 4096 || strings.ContainsAny(remotePath, "\x00\r\n") {
 		return errors.New("target: invalid upload")

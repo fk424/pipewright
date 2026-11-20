@@ -19,14 +19,15 @@ import (
 // 全被当字面量,无注入面)。secret 构建变量经 --build-arg 注入但命令回显里只列 key(不打印值);
 // 仓库口令经 stdin(--password-stdin)注入,绝不进 argv/日志。
 type shellDriver struct {
-	bin                     string
-	cmdr                    Commander
-	copyWorkspace           bool
-	workspaceReconcileMu    sync.Mutex
-	workspaceReconcileAfter time.Time
-	serviceContainers       sync.Map // logical name -> exact CID created by this driver
-	serviceNetworks         sync.Map // logical name -> exact network ID created by this driver
-	serviceEvidence         sync.Map // logical name -> private resource receipt
+	bin                        string
+	cmdr                       Commander
+	copyWorkspace              bool
+	disableDefaultAttestations bool
+	workspaceReconcileMu       sync.Mutex
+	workspaceReconcileAfter    time.Time
+	serviceContainers          sync.Map // logical name -> exact CID created by this driver
+	serviceNetworks            sync.Map // logical name -> exact network ID created by this driver
+	serviceEvidence            sync.Map // logical name -> private resource receipt
 }
 
 func (d *shellDriver) Binary() string { return d.bin }
@@ -62,6 +63,14 @@ func (d *shellDriver) Build(ctx context.Context, contextDir, dockerfile, localTa
 	args = append(args, contextDir)
 	display = append(display, contextDir)
 
+	if d.disableDefaultAttestations {
+		// Some registries reject BuildKit's default OCI attestation manifests.
+		// Scope the setting to this build; do not change the runner's environment.
+		args = append([]string{"BUILDX_NO_DEFAULT_ATTESTATIONS=1", d.bin}, args...)
+		display = append([]string{"BUILDX_NO_DEFAULT_ATTESTATIONS=1", d.bin}, display...)
+		emitCmd(onLine, "env", display)
+		return d.cmdr.Stream(ctx, "env", args, "", onLine)
+	}
 	emitCmd(onLine, d.bin, display)
 	return d.cmdr.Stream(ctx, d.bin, args, "", onLine)
 }

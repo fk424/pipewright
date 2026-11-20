@@ -24,6 +24,7 @@ package build
 import (
 	"context"
 	"errors"
+	"io"
 	"strings"
 
 	"github.com/huangchengsir/pipewright/internal/target"
@@ -36,6 +37,10 @@ var ErrRemoteStdinUnsupported = errors.New("build: remote runner does not suppor
 // 便于 fake 单测注入(不触真 SSH);array 命令经 target 层 shell 转义后交 SSH session(AC-SEC-02)。
 type RemoteExecer interface {
 	Exec(ctx context.Context, serverID string, cmd []string) (*target.ExecResult, error)
+}
+
+type remoteStdinExecer interface {
+	ExecWithStdin(context.Context, string, []string, io.Reader) (*target.ExecResult, error)
 }
 
 // sshCommander 是经 SSH 投递到远程机执行的 Commander(实现 build.Commander)。
@@ -56,7 +61,7 @@ func NewRemoteDriver(execer RemoteExecer, serverID, bin string) Driver {
 	if strings.TrimSpace(bin) == "" {
 		bin = "docker"
 	}
-	return &shellDriver{bin: bin, cmdr: NewRemoteCommander(execer, serverID)}
+	return &shellDriver{bin: bin, cmdr: NewRemoteCommander(execer, serverID), disableDefaultAttestations: bin == "docker"}
 }
 
 // Run 实现 Commander.Run:把 name+args 投到远程机同步执行,取回 stdout/stderr/退出码。
@@ -64,7 +69,7 @@ func NewRemoteDriver(execer RemoteExecer, serverID, bin string) Driver {
 // exitCode<0 表示无法在远程启动 / SSH 连接错误(err 非 nil)。
 func (c *sshCommander) Run(ctx context.Context, name string, args []string, stdin string) (string, string, int, error) {
 	if stdin != "" {
-		return "", "", -1, ErrRemoteStdinUnsupported
+		return c.runWithStdin(ctx, name, args, stdin)
 	}
 	cmd := make([]string, 0, len(args)+1)
 	cmd = append(cmd, name)
@@ -83,7 +88,10 @@ func (c *sshCommander) Run(ctx context.Context, name string, args []string, stdi
 // 命令在远程机完成后,把 stdout/stderr 逐行回调 onLine,再返回退出码。stdin 非空 → 报错。
 func (c *sshCommander) Stream(ctx context.Context, name string, args []string, stdin string, onLine func(stream, line string)) (int, error) {
 	if stdin != "" {
-		return -1, ErrRemoteStdinUnsupported
+		_, _, code, err := c.runWithStdin(ctx, name, args, stdin)
+		// Do not replay output from a secret-bearing command. A remote process
+		// could echo stdin, so even sink-side masking is not sufficient here.
+		return code, err
 	}
 	cmd := make([]string, 0, len(args)+1)
 	cmd = append(cmd, name)
@@ -100,6 +108,22 @@ func (c *sshCommander) Stream(ctx context.Context, name string, args []string, s
 		replayLines(res.Stderr, "stderr", onLine)
 	}
 	return res.ExitCode, nil
+}
+
+func (c *sshCommander) runWithStdin(ctx context.Context, name string, args []string, stdin string) (string, string, int, error) {
+	execer, ok := c.execer.(remoteStdinExecer)
+	if !ok {
+		return "", "", -1, ErrRemoteStdinUnsupported
+	}
+	cmd := append([]string{name}, args...)
+	res, err := execer.ExecWithStdin(ctx, c.serverID, cmd, strings.NewReader(stdin))
+	if err != nil {
+		return "", "", -1, err
+	}
+	if res == nil {
+		return "", "", -1, ErrRemoteStdinUnsupported
+	}
+	return "", "", res.ExitCode, nil
 }
 
 // replayLines 把整段输出按行回调 onLine(去掉末尾空行;保持与逐行流式同形,供 sink 落库/SSE)。

@@ -34,12 +34,28 @@ type recoveryRemoteDriver struct {
 // Driver.Build receives controller paths, so forwarding it directly would
 // make a remote build read a path that only exists on the controller.
 func (d *recoveryRemoteDriver) Build(ctx context.Context, contextDir, dockerfile, localTag string, buildArgs, secretArgs []string, onLine func(string, string)) (int, error) {
-	remoteWS := d.buildWorkspace(contextDir)
+	return d.BuildWorkspace(ctx, contextDir, contextDir, dockerfile, localTag, buildArgs, secretArgs, onLine)
+}
+
+// BuildWorkspace uploads the complete source tree once and preserves the
+// relative relationship between source root, build context, and Dockerfile.
+func (d *recoveryRemoteDriver) BuildWorkspace(ctx context.Context, workspace, contextDir, dockerfile, localTag string, buildArgs, secretArgs []string, onLine func(string, string)) (int, error) {
+	// shellDriver resolves a relative Dockerfile from the build context. Do the
+	// same before uploading so remote builds do not depend on the controller's
+	// current working directory.
+	localDockerfile := dockerfile
+	if !filepath.IsAbs(localDockerfile) {
+		localDockerfile = filepath.Join(contextDir, localDockerfile)
+	}
+	if workspace == "" {
+		workspace = contextDir
+	}
+	remoteWS := d.buildWorkspace(workspace)
 	if err := d.createWorkspace(ctx, remoteWS); err != nil {
 		return -1, err
 	}
 	remoteTar := remoteWS + ".tar.gz"
-	if err := uploadWorkspace(ctx, d.target, d.serverID, contextDir, remoteTar); err != nil {
+	if err := uploadWorkspace(ctx, d.target, d.serverID, workspace, remoteTar); err != nil {
 		return -1, err
 	}
 	defer func() {
@@ -52,13 +68,17 @@ func (d *recoveryRemoteDriver) Build(ctx context.Context, contextDir, dockerfile
 		}
 		return -1, err
 	}
-	remoteDockerfile := dockerfile
-	if rel, relErr := filepath.Rel(contextDir, dockerfile); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	remoteContext := remoteWS
+	if rel, relErr := filepath.Rel(workspace, contextDir); relErr == nil && rel != "." && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		remoteContext = path.Join(remoteWS, filepath.ToSlash(rel))
+	}
+	remoteDockerfile := remoteWS
+	if rel, relErr := filepath.Rel(workspace, localDockerfile); relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		remoteDockerfile = path.Join(remoteWS, filepath.ToSlash(rel))
 	} else {
 		// Docker permits -f to point outside a subdirectory context. Upload
 		// that file explicitly instead of passing a controller-only path.
-		file, openErr := os.Open(dockerfile)
+		file, openErr := os.Open(localDockerfile)
 		if openErr != nil {
 			return -1, openErr
 		}
@@ -72,12 +92,22 @@ func (d *recoveryRemoteDriver) Build(ctx context.Context, contextDir, dockerfile
 			return -1, closeErr
 		}
 	}
-	return d.Driver.Build(ctx, remoteWS, remoteDockerfile, localTag, buildArgs, secretArgs, onLine)
+	return d.Driver.Build(ctx, remoteContext, remoteDockerfile, localTag, buildArgs, secretArgs, onLine)
 }
 
 func (d *recoveryRemoteDriver) buildWorkspace(contextDir string) string {
 	h := sha256.Sum256([]byte(d.serverID + "\x00" + contextDir))
 	return recoveryRemoteWorkspaceRoot + "/build-" + hex.EncodeToString(h[:8])
+}
+
+// ImageIdentity must use the remote daemon; embedding Driver alone does not
+// forward optional recoveryImageInspector methods through this wrapper.
+func (d *recoveryRemoteDriver) ImageIdentity(ctx context.Context, ref string) (runretry.ImageRef, error) {
+	inspector, ok := d.Driver.(recoveryImageInspector)
+	if !ok {
+		return runretry.ImageRef{}, runretry.ErrUnavailable
+	}
+	return inspector.ImageIdentity(ctx, ref)
 }
 
 func (d *recoveryRemoteDriver) RunToolchain(ctx context.Context, image, hostDir, workdir string, env, cmd []string, res pipeline.Resource, opts ToolchainRunOptions, onLine func(string, string)) (code int, runErr error) {

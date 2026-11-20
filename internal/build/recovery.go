@@ -73,6 +73,27 @@ func (b *Builder) runRecoveryStage(ctx context.Context, r *run.Run, stage pipeli
 	}
 	images := &stageImageArtifacts{}
 	rep = &imageStageReporter{StageReporter: rep, images: images, stage: stage}
+	// A single image producer may be consumed by a directly dependent push
+	// stage. With multiple producers the implicit source would be ambiguous,
+	// so preserve their existing auto-push semantics.
+	builds := 0
+	for _, jb := range stage.Jobs {
+		if isBuildImageJob(jb.Type) && (cfgString(jb.Config, "artifactType") == "" || cfgString(jb.Config, "artifactType") == pipeline.ArtifactImage) {
+			builds++
+		}
+	}
+	hasDownstreamPush := false
+	if builds == 1 {
+		if stages, e := ex.Snapshot().ExecutionStages(); e == nil {
+			for _, downstream := range stages {
+				for _, dep := range downstream.Needs {
+					if dep == stage.ID && len(downstream.Jobs) == 1 && downstream.Jobs[0].Type == "push_image" {
+						hasDownstreamPush = true
+					}
+				}
+			}
+		}
+	}
 	var serviceNetwork, shared string
 	// A selected workspace/service rebuild group runs in dependency order in a
 	// fresh shared workspace. Successful producers outside that explicit group
@@ -262,7 +283,6 @@ func (b *Builder) runRecoveryStage(ctx context.Context, r *run.Run, stage pipeli
 			b.hydrateRecoveryImages(images, in.Images)
 		}
 		nodeShared := ""
-		inputVerified := e == nil
 		if rebuild || len(stage.Jobs) == 1 && len(stage.Post) > 0 {
 			// Preserve the legacy single-job/Post workspace within this attempt.
 			// An inherited producer still requires declared inputs or an explicit rebuild.
@@ -277,7 +297,7 @@ func (b *Builder) runRecoveryStage(ctx context.Context, r *run.Run, stage pipeli
 		nodeCtx = context.WithValue(nodeCtx, recoveryReporterContextKey{}, recorder)
 		sink := &reporterSink{rep: recorder}
 		copyBuilder := *b
-		if inputVerified || runretry.IsRecovery(ex) {
+		if runretry.IsRecovery(ex) {
 			copyBuilder.artifactLister = func(_ context.Context, _ string) ([]run.Artifact, error) { return artifactsFromInputs(in), nil }
 		}
 		var upstream []pipeline.BuildVar
@@ -302,7 +322,7 @@ func (b *Builder) runRecoveryStage(ctx context.Context, r *run.Run, stage pipeli
 				outputs, e = copyBuilder.runScriptJobIsolated(nodeCtx, sink, recorder, r, jb, stage, proj, settings, serviceNetwork, upstream, reports)
 				return e
 			case isBuildImageJob(jb.Type):
-				return copyBuilder.runBuildImageJobIsolated(nodeCtx, sink, recorder, r, jb, stage, proj, settings, false)
+				return copyBuilder.runBuildImageJobIsolated(nodeCtx, sink, recorder, r, jb, stage, proj, settings, hasDownstreamPush)
 			case isDeployJob(jb.Type):
 				e := copyBuilder.runDeployJobWithEnvironment(nodeCtx, recorder, jb, r.ID, r.Trigger.Params, settings, r.Trigger.ResolvedEnvironment, stage)
 				if e == nil {

@@ -264,6 +264,38 @@ func (h *retryHarness) submit(t *testing.T, id string, targets []string, rebuild
 	}
 	return r.AttemptRunID
 }
+
+func TestRecoveryOriginalRunCrossStagePACPushUsesPersistedBuild(t *testing.T) {
+	spec := pipeline.Spec{Stages: []pipeline.Stage{
+		{ID: "build", Kind: "build", Jobs: []pipeline.Job{{ID: "image", Type: "build_image"}}},
+		{ID: "publish", Kind: "build", Needs: []string{"build"}, Jobs: []pipeline.Job{{ID: "push", Type: "push_image", Config: map[string]any{"registry": "registry.invalid", "imageName": "pac/app", "tag": "stable"}}}},
+	}}
+	h := newRetryHarness(t, spec)
+	h.b.artifactLister = func(_ context.Context, runID string) ([]run.Artifact, error) {
+		if runID != "root" {
+			t.Fatalf("unexpected artifact run %q", runID)
+		}
+		h.sink.mu.Lock()
+		defer h.sink.mu.Unlock()
+		return append([]run.Artifact(nil), h.sink.arts...), nil
+	}
+	if err := h.execute(t, "root"); err != nil {
+		t.Fatalf("cross-stage push failed: %v; logs: %v", err, h.sink.logs)
+	}
+	if h.driver.counts["image"] != 1 || h.driver.counts["push"] != 1 {
+		t.Fatalf("expected one build and PAC-owned push: %v", h.driver.counts)
+	}
+	var published bool
+	for _, a := range h.sink.arts {
+		if metadataString(a, "sourceJobId") == "push" && a.Reference == "registry.invalid/pac/app:stable" && a.Metadata["pushed"] == true {
+			published = true
+		}
+	}
+	if !published {
+		t.Fatalf("PAC push artifact missing: %+v", h.sink.arts)
+	}
+}
+
 func TestRecoveryPersistsFilesAndEnvWithoutReexecutingProducer(t *testing.T) {
 	a := retryJob("A")
 	a.Config["artifacts"] = `[{"path":"out.txt","name":"payload"}]`

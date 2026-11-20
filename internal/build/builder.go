@@ -471,7 +471,13 @@ func (b *Builder) build(ctx context.Context, sink run.StepSink, ordinal int, pro
 			return "", nil, errors.New("invalid build image reference")
 		}
 		run.RecordExecution(sink, run.ExecutionReal)
-		code, err := b.driver.Build(ctx, contextDir, dockerfile, localTag, buildArgs, secretArgs, onLine)
+		var code int
+		var err error
+		if remote, ok := b.driver.(WorkspaceBuilder); ok {
+			code, err = remote.BuildWorkspace(ctx, workspace, contextDir, dockerfile, localTag, buildArgs, secretArgs, onLine)
+		} else {
+			code, err = b.driver.Build(ctx, contextDir, dockerfile, localTag, buildArgs, secretArgs, onLine)
+		}
 		if err != nil {
 			// Keep the transport/runner error; it contains no registry secret and
 			// is required to distinguish SSH, Docker, and workspace failures.
