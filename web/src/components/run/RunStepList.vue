@@ -57,18 +57,19 @@ function aggregate(nodes: NodeRow[]): StepStatus {
 /** 是否启用节点级分组(任一 step 带 stage)。 */
 const grouped = computed(() => props.steps.some((s) => !!s.stage))
 
-/** 按阶段聚合(step 已按 ordinal 升序,同阶段连续)。 */
+/** 按阶段聚合；不要依赖同阶段节点在扁平列表中恰好相邻。 */
 const groups = computed<StageGroup[]>(() => {
-  const out: StageGroup[] = []
+  const byStage = new Map<string, StageGroup>()
   props.steps.forEach((step, ordinal) => {
     const stage = step.stage || ''
-    let g = out[out.length - 1]
-    if (!g || g.stage !== stage) {
+    let g = byStage.get(stage)
+    if (!g) {
       g = { stage, nodes: [], status: 'pending' }
-      out.push(g)
+      byStage.set(stage, g)
     }
     g.nodes.push({ step, ordinal })
   })
+  const out = [...byStage.values()]
   for (const g of out) g.status = aggregate(g.nodes)
   return out
 })

@@ -11,6 +11,7 @@ import {listCredentials,createCredential} from '../api/credentials'
 import {triggerManual,type RunDetail} from '../api/runs'
 import {listRefs,listCommits} from '../api/refs'
 import {getParameters} from '../api/parameters'
+import {getSettings} from '../api/pipelineSettings'
 import {HttpError,type HttpOptions} from '../api/http'
 const nav=vi.hoisted(()=>({push:vi.fn(),replace:vi.fn()}))
 const route=reactive<{query:Record<string,string>}>({query:{}})
@@ -21,6 +22,7 @@ vi.mock('../api/credentials',()=>({listCredentials:vi.fn(),createCredential:vi.f
 vi.mock('../api/runs',()=>({triggerManual:vi.fn()}))
 vi.mock('../api/refs',()=>({listRefs:vi.fn(),listCommits:vi.fn()}))
 vi.mock('../api/parameters',()=>({getParameters:vi.fn(),validateParamValues:()=>null}))
+vi.mock('../api/pipelineSettings',()=>({getSettings:vi.fn()}))
 const p:Project={id:'a',name:'Project A',repoUrl:'https://git.example/a',defaultBranch:'main',credentialId:'c',credentialName:'Credential',pacEnabled:false,prStatusEnabled:false,lastRunStatus:null,targetServers:[],createdAt:'now',updatedAt:'now'}
 const c={id:'c',name:'Credential',type:'git_token' as const,scope:'',username:'',maskedValue:'masked',createdAt:'now',lastUsedAt:null}
 let w:VueWrapper|undefined,grants:Set<string>
@@ -31,6 +33,7 @@ beforeEach(()=>{
  grants=new Set(['project.read','pipeline.read','project.create','project.edit','project.delete','run.start','credential.use','credential.create'])
  vi.mocked(access.decisions).mockImplementation(async(team,queries)=>({userId:useSessionStore().user!.userId!,teamId:team,modeEpoch:1,revision:1,catalogVersion:1,allowed:queries.map(q=>grants.has(q.action)&&q.resourceId!=='hidden')}))
  vi.mocked(listProjects).mockResolvedValue([p]);vi.mocked(listCredentials).mockResolvedValue([c]);vi.mocked(getParameters).mockResolvedValue([])
+ vi.mocked(getSettings).mockResolvedValue({environments:[{name:'test'},{name:'prod'}]} as Awaited<ReturnType<typeof getSettings>>)
  vi.mocked(listRefs).mockResolvedValue({branches:[],tags:[]});vi.mocked(listCommits).mockResolvedValue([])
  vi.mocked(createProject).mockResolvedValue({...p,id:'new'});vi.mocked(updateProject).mockResolvedValue({...p,name:'Renamed'})
  vi.mocked(deleteProject).mockResolvedValue(undefined);vi.mocked(testClone).mockResolvedValue({ok:true,defaultBranch:'main'})
@@ -49,6 +52,43 @@ describe('Projects actual permission controls',()=>{
   expect(w!.find('.page-header .btn-primary').exists()).toBe(false)
   expect(action('重命名')).toBeUndefined();expect(action('删除')).toBeUndefined();expect(w!.find('.btn-run').exists()).toBe(false)
   expect(action('配置项目')).toBeUndefined();await action('代码').trigger('click');expect(nav.push).toHaveBeenCalledWith({name:'project-code',params:{id:'a'}})
+ })
+ it('only renders web repository URLs as links',async()=>{
+  vi.mocked(listProjects).mockResolvedValue([
+   p,
+   {...p,id:'ssh',name:'SSH project',repoUrl:'git@example.com:team/repo.git'},
+   {...p,id:'ssh-url',name:'SSH URL project',repoUrl:'ssh://git@example.com/team/repo.git'},
+  ]);await open()
+  const cards=w!.findAll('.project-card')
+  expect(cards[0].find('a.repo-url').attributes('href')).toBe(p.repoUrl)
+  expect(cards[1].find('a.repo-url').exists()).toBe(false)
+  expect(cards[1].find('span.repo-url').text()).toContain('git@example.com:team/repo.git')
+  expect(cards[2].find('a.repo-url').exists()).toBe(false)
+  expect(cards[2].find('span.repo-url').text()).toContain('ssh://git@example.com/team/repo.git')
+ })
+ it.each([
+  ['success','成功'],['failed','失败'],['running','进行中'],
+  ['waiting_approval','待审批'],['waiting_action','等待显式操作'],
+  ['partial_failed','部分失败'],['rolled_back','已回滚'],['queued','排队'],
+ ] as const)('renders the API status %s as %s without crashing',async(status,label)=>{
+  vi.mocked(listProjects).mockResolvedValue([{...p,lastRunStatus:status,lastRunReadable:true,lastRunId:'run-a',lastRunAt:'2026-10-05T12:00:00Z'}]);await open()
+  expect(w!.get('.status-pill').text()).toContain(label)
+  expect(w!.find('.card-meta-row a.meta-value').exists()).toBe(true)
+  expect(w!.get('.card-meta-row').text()).not.toContain(label)
+ })
+ it('does not claim no runs or show a link without run-read access',async()=>{
+  vi.mocked(listProjects).mockResolvedValue([{...p,lastRunReadable:false}]);await open()
+  expect(w!.text()).not.toContain('尚无运行')
+  expect(w!.find('.card-meta-row a.meta-value').exists()).toBe(false)
+ })
+ it('shows no runs only when the run list was readable and empty',async()=>{
+  vi.mocked(listProjects).mockResolvedValue([{...p,lastRunReadable:true}]);await open()
+  expect(w!.text()).toContain('尚无运行')
+ })
+ it('keeps rendering an unrecognized server status without claiming there was no run',async()=>{
+  vi.mocked(listProjects).mockResolvedValue([{...p,lastRunStatus:'future_status' as Project['lastRunStatus']}]);await open()
+  expect(w!.get('.status-pill').text()).toContain('future_status')
+  expect(w!.text()).not.toContain('尚无运行')
  })
  it('runs each granted navigation and run button with a fixed request context',async()=>{
   await open();await action('配置项目').trigger('click');expect(nav.push).toHaveBeenCalledWith({name:'project-pipeline',params:{id:'a'}})
@@ -110,7 +150,7 @@ describe('Projects remaining control interactions',()=>{
  })
  it('executes every status filter and clears the empty search without expanding visible data',async()=>{
   grants=new Set(['project.read']);vi.mocked(listProjects).mockResolvedValue([p,{...p,id:'hidden',name:'Hidden project'}]);await open()
-  const filters=w!.findAll('.filter-tab');expect(filters.length).toBe(7)
+   const filters=w!.findAll('.filter-tab');expect(filters.length).toBe(9)
   for(const filter of filters){await filter.trigger('click');expect(filter.classes()).toContain('filter-tab--active');expect(w!.text()).not.toContain('Hidden project')}
   await w!.get('.empty-state .btn-secondary').trigger('click');await w!.get('.search-input').setValue('missing')
   await w!.get('.empty-state .btn-secondary').trigger('click');await settle();expect(w!.text()).toContain('Project A');expect(w!.text()).not.toContain('Hidden project');expect((w!.get('.search-input').element as HTMLInputElement).value).toBe('')
@@ -135,6 +175,22 @@ describe('Projects remaining control interactions',()=>{
    else await dialog.trigger('click')
    await settle();expect(w!.find('[role="dialog"]').exists()).toBe(modal==='create' && close==='scrim')
    expect(createProject).not.toHaveBeenCalled();expect(updateProject).not.toHaveBeenCalled();expect(deleteProject).not.toHaveBeenCalled();expect(triggerManual).not.toHaveBeenCalled()
+  })
+  it('selects a configured environment in the project run dialog',async()=>{
+    await open();await w!.get('.project-card .action-btn--run').trigger('click');await settle()
+    options(vi.mocked(getSettings).mock.calls[0]?.[1])
+    expect(w!.findAll('#trigger-environment option').map(option=>option.attributes('value'))).toEqual(['','test','prod'])
+    await w!.get('#trigger-environment').setValue('prod')
+    await w!.get('.modal-form').trigger('submit');await settle()
+    expect(triggerManual).toHaveBeenCalledWith('a',{branch:'main',environment:'prod'},expect.any(Object))
+  })
+  it('does not send a legacy typed TARGET_ENV default when choosing an environment',async()=>{
+    vi.mocked(getParameters).mockResolvedValue([{key:'TARGET_ENV',label:'TARGET_ENV',type:'string',default:'test',required:false}])
+    await open();await w!.get('.project-card .action-btn--run').trigger('click');await settle()
+    await w!.get('#trigger-environment').setValue('prod');await settle()
+    expect(w!.find('#tp-TARGET_ENV').exists()).toBe(false)
+    await w!.get('.modal-form').trigger('submit');await settle()
+    expect(triggerManual).toHaveBeenCalledWith('a',{branch:'main',environment:'prod'},expect.any(Object))
   })
  }
 })

@@ -1,0 +1,10 @@
+# The web stage builds dist from source. Do not copy locally built assets into
+# the Go stage: COPY --from=web overlays files but cannot remove stale hashes.
+/web/dist/
+/web/node_modules/
+
+# Local VCS and build outputs are not inputs to the image.
+/.git/
+/dist/
+/pipewright
+/pipewright-*

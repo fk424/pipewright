@@ -531,7 +531,7 @@ func runPlatform() (restart func()) {
 	// stages/script job/deploy_ssh/notify 编排执行的运行器。只有显式 PIPEWRIGHT_RUNNER=legacy
 	// 才回退旧版固定流程(clone→对仓库根 docker build→deploy,无视可视化流水线)。
 	// PIPEWRIGHT_RUNNER=dag 仍受支持(向后兼容);未设或任意非 legacy 值一律 = dag。
-	// DAG 模式探测不到容器 CLI(docker)时优雅回退 stub(现有逻辑,NFR-10)。
+	// DAG 模式不能因中控缺 CLI 而回退 stub:远程 Runner 有自己的容器 CLI。
 	var runnerOpts []run.PoolOption
 	onboardingCapabilities := onboarding.Capabilities{Runtime: onboarding.RuntimeStub, VaultConfigured: masterKey != nil,
 		RepositoryOverride: strings.EqualFold(strings.TrimSpace(os.Getenv("PIPEWRIGHT_PAC_RUNTIME")), "1")}
@@ -540,8 +540,8 @@ func runPlatform() (restart func()) {
 		runnerOpts, onboardingCapabilities.Runtime = buildRunnerSelection(projectSvc, pipelineSettingsSvc, credVault, artStore, repoCache)
 		log.Printf("[run] PIPEWRIGHT_RUNNER=legacy: legacy fixed-flow runner enabled (clone -> repository-root docker build -> deploy; warning: visual pipeline stages are not executed; remove this environment setting to execute the configured pipeline)")
 	} else {
-		// 阶段执行体(Story 8-2):探测到容器 CLI → 注入真实阶段执行器(script 类型 job 在隔离
-		// 容器内真实跑命令,复用 Builder 的 cloner+driver);否则回退 stub(优雅降级,NFR-10)。
+		// 阶段执行体(Story 8-2):即使中控缺容器 CLI,也装配真实执行器;
+		// 本地容器任务明确失败,绑定 SSH Runner 的任务使用远端 CLI。
 		var dagOpts []dagrun.Option
 		// 审批门 hook(Story 8-4):Gate 阶段阻塞等待人工批准/拒绝。进入等待态后 best-effort 发
 		// 「需要审批」通知 + 签名审批链接(signer/PUBLIC_URL 未配则跳过通知,门行为不变)。
@@ -559,7 +559,7 @@ func runPlatform() (restart func()) {
 				return run.ErrSourceUnavailable
 			}
 			return nil
-		}), build.WithStageDeployer(deploySvc), build.WithStageNotifier(notifySvc), build.WithKubernetes(kubernetesSvc, kubernetesController, kubernetesProcessOwner), build.WithKubernetesReleases(kubernetesReleases), clonerOpt, buildCacheOpt); berr == nil {
+		}), build.WithStageDeployer(deploySvc), build.WithStageNotifier(notifySvc), build.WithKubernetes(kubernetesSvc, kubernetesController, kubernetesProcessOwner), build.WithKubernetesReleases(kubernetesReleases), clonerOpt, buildCacheOpt, build.WithUnavailableLocalDriver()); berr == nil {
 			// runSvc 作测试报告持久层注入(Story 8-6 / FR-8-6):script 步骤产报告 → 解析 →
 			// 落库 → 质量门禁裁决(不过则阶段失败,阻断下游部署)。
 			retryBindings.real = true
@@ -573,9 +573,9 @@ func runPlatform() (restart func()) {
 			}
 			dagOpts = append(dagOpts, dagrun.WithGitSourceContext(), dagrun.WithStageExecutor(build.NewStageExecutorWithRunner(b, runSvc, runnerSvc, targetSvc)), dagrun.WithStagePreparation(b.PrepareKubernetesStage), dagrun.WithSuspension(b.SuspendKubernetesRun))
 			onboardingCapabilities.Runtime = onboarding.RuntimeAvailable
-			log.Printf("[run] DAG executor enabled (default; stage needs and visual pipeline stages are executed; script jobs run in isolated containers, CLI=%s; PIPEWRIGHT_RUNNER=legacy selects the legacy fixed flow)", b.DriverBinary())
+			log.Printf("[run] DAG executor enabled (default; stage needs and visual pipeline stages are executed; local container jobs require a controller CLI, SSH runner jobs use the remote CLI; PIPEWRIGHT_RUNNER=legacy selects the legacy fixed flow)")
 		} else {
-			log.Printf("[run] DAG executor enabled (default; stage needs and visual pipeline stages are executed; warning: no container CLI detected, stage execution falls back to a stub: %v; PIPEWRIGHT_RUNNER=legacy selects the legacy fixed flow)", berr)
+			log.Printf("[run] DAG executor unavailable: %v", berr)
 		}
 		// 「流水线即代码」运行时覆盖(FR-8-12):装饰器包住库内 loader——运行时若项目**开启了
 		// 流水线即代码**(每项目开关 projects.pac_enabled)且仓库根含合法 `.pipewright.yml`,即用它

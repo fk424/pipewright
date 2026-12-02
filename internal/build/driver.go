@@ -57,6 +57,16 @@ type Commander interface {
 // 命令名 + 参数以 array 传入,绝不经 shell 解释(无注入面)。stdin 仅用于 --password-stdin。
 type execCommander struct{}
 
+type unavailableLocalCommander struct{}
+
+func (unavailableLocalCommander) Run(context.Context, string, []string, string) (string, string, int, error) {
+	return "", "", -1, ErrNoContainerCLI
+}
+
+func (unavailableLocalCommander) Stream(context.Context, string, []string, string, func(string, string)) (int, error) {
+	return -1, ErrNoContainerCLI
+}
+
 func (execCommander) Run(ctx context.Context, name string, args []string, stdin string) (string, string, int, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	if stdin != "" {

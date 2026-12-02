@@ -53,6 +53,10 @@ func TestCreateResolvesEnvForManualTrigger(t *testing.T) {
 	if targets != `["srv-1","srv-2"]` {
 		t.Errorf("resolved_target_server_ids = %q, want srv-1/srv-2", targets)
 	}
+	got, err := svc.Get(context.Background(), rn.ID)
+	if err != nil || got.Trigger.Params["TARGET_ENV"] != "staging" {
+		t.Fatalf("mapped environment not available to manual scripts: %v %v", got, err)
+	}
 }
 
 // TestCreateResolvesEnvUsesDefaultBranch 证补解析发生在默认分支回退之后:分支留空 →

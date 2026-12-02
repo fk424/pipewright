@@ -296,6 +296,48 @@ func TestRecoveryOriginalRunCrossStagePACPushUsesPersistedBuild(t *testing.T) {
 	}
 }
 
+func TestRecoveryMissingLocalCLIClosesWaitingNodes(t *testing.T) {
+	spec := pipeline.Spec{Stages: []pipeline.Stage{
+		{ID: "build", Name: "Build command", Kind: "build", Jobs: []pipeline.Job{{ID: "shell", Name: "Run shell command", Type: "script", Config: map[string]any{"image": "alpine", "commands": "true"}}}},
+		{ID: "after", Name: "After", Kind: "build", Needs: []string{"build"}, Jobs: []pipeline.Job{{ID: "next", Name: "Next", Type: "script", Config: map[string]any{"image": "alpine", "commands": "true"}}}},
+	}}
+	h := newRetryHarness(t, spec)
+	h.b.driver = &shellDriver{bin: "docker", cmdr: unavailableLocalCommander{}}
+	if err := h.execute(t, "root"); err == nil {
+		t.Fatal("expected pipeline to fail without a local CLI")
+	}
+	if !strings.Contains(strings.Join(h.sink.logs, "\n"), "SSH Runner") {
+		t.Fatalf("missing actionable error log: %v", h.sink.logs)
+	}
+	check := func(stage, job, want string) {
+		t.Helper()
+		node := h.node(t, "root", stage, job)
+		var status string
+		if err := h.store.DB.QueryRow("SELECT status FROM run_retry_nodes WHERE attempt_id='root' AND node_key=?", node.Key).Scan(&status); err != nil || status != want {
+			t.Fatalf("%s/%s: status=%q err=%v want=%q", stage, job, status, err, want)
+		}
+	}
+	check("build", "shell", run.StepSkipped)
+	check("after", "next", run.StepSkipped)
+	var initStatus string
+	context, err := h.s.Context(context.Background(), "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var initKey string
+	for _, n := range context.Graph.Nodes {
+		if n.ExecutionStageID == "build" && n.ControlKey == "init" {
+			initKey = n.Key
+		}
+	}
+	if initKey == "" {
+		t.Fatal("missing initialization control node")
+	}
+	if err := h.store.DB.QueryRow("SELECT status FROM run_retry_nodes WHERE attempt_id='root' AND node_key=?", initKey).Scan(&initStatus); err != nil || initStatus != run.StepFailed {
+		t.Fatalf("initialization status=%q err=%v", initStatus, err)
+	}
+}
+
 func TestRecoveryPersistsFilesAndEnvWithoutReexecutingProducer(t *testing.T) {
 	a := retryJob("A")
 	a.Config["artifacts"] = `[{"path":"out.txt","name":"payload"}]`

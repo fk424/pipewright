@@ -374,6 +374,7 @@ const saveState = computed<PipelineSaveState>(() => {
 function mapSaveError(err: HttpError): string {
   const code = err.apiError?.code
   switch (code) {
+    case 'active_runs':          return t('projectPipeline.errActiveRuns')
     case 'invalid_stage':        return t('projectPipeline.errInvalidStage')
     case 'invalid_job':          return t('projectPipeline.errInvalidJob')
     case 'duplicate_id':         return t('projectPipeline.errDuplicateId')

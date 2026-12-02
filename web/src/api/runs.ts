@@ -352,6 +352,8 @@ export function submitDiagnosisFeedback(
 export interface TriggerManualInput {
   branch?: string;
   commit?: string;
+  /** Explicit target environment for this run. */
+  environment?: string;
   /** Parameterized run (Story 8-11): key=value injected as container env (PW_<KEY>). */
   params?: Record<string, string>;
 }

@@ -19,6 +19,61 @@ type ownedResourceCommander struct {
 	removes                  int
 }
 
+type interruptedToolchainCommander struct {
+	*ownedResourceCommander
+	cancel context.CancelFunc
+	owned  bool
+}
+
+func (c *interruptedToolchainCommander) Stream(ctx context.Context, name string, args []string, stdin string, onLine func(string, string)) (int, error) {
+	if args[0] != "run" {
+		return c.ownedResourceCommander.Stream(ctx, name, args, stdin, onLine)
+	}
+	var container, owner string
+	for i := range args {
+		if args[i] == "--name" && i+1 < len(args) {
+			container = args[i+1]
+		}
+		if args[i] == "--label" && i+1 < len(args) {
+			owner = strings.TrimPrefix(args[i+1], serviceOwnerLabel+"=")
+		}
+	}
+	if c.owned {
+		c.objects = map[string]resourceObject{container: {id: strings.Repeat("b", 64), owner: owner, kind: "container"}}
+	}
+	c.cancel()
+	return -1, context.Canceled
+}
+
+func TestInterruptedToolchainStopsOnlyConfirmedOwnedContainer(t *testing.T) {
+	for _, mode := range []string{"owned", "absent", "foreign", "remove-unverified"} {
+		t.Run(mode, func(t *testing.T) {
+			h, ctx, d, base := resourceDriverFixture(t)
+			ctx, cancel := context.WithCancel(ctx)
+			base.foreign = mode == "foreign"
+			base.leave = mode == "remove-unverified"
+			d.cmdr = &interruptedToolchainCommander{ownedResourceCommander: base, cancel: cancel, owned: mode != "absent"}
+			code, err := d.runOwnedToolchain(ctx, []string{"run", "--rm", "fixture"}, []string{"run", "--rm", "fixture"}, nil)
+			if code != -1 || !errors.Is(err, context.Canceled) {
+				t.Fatal(code, err)
+			}
+			resources, err := h.s.Resources(context.Background(), "root")
+			if err != nil || len(resources) != 1 {
+				t.Fatal(resources, err)
+			}
+			wantState, wantRemoves := "outcome_unknown", 0
+			if mode == "owned" {
+				wantState, wantRemoves = "drained", 1
+			} else if mode == "remove-unverified" {
+				wantRemoves = 1
+			}
+			if resources[0].State != wantState || base.removes != wantRemoves {
+				t.Fatal(resources[0].State, base.removes)
+			}
+		})
+	}
+}
+
 func (c *ownedResourceCommander) Run(_ context.Context, _ string, args []string, _ string) (string, string, int, error) {
 	c.calls = append(c.calls, append([]string(nil), args...))
 	if args[0] == "info" {

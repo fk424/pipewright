@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/huangchengsir/pipewright/internal/auth"
+	"github.com/huangchengsir/pipewright/internal/pipeline"
 	"github.com/huangchengsir/pipewright/internal/project"
 	"github.com/huangchengsir/pipewright/internal/run"
 	"github.com/huangchengsir/pipewright/internal/trigger"
@@ -18,7 +19,7 @@ import (
 
 // setupWebhookServer 构造带 auth + project + trigger + run(worker pool)+ webhook 接收器的 server。
 // 返回 server、已认证 client、csrf、项目 id、webhook token、webhook 明文密钥。
-func setupWebhookServer(t *testing.T) (*httptest.Server, *http.Client, string, string, string, string) {
+func setupWebhookServer(t *testing.T) (*httptest.Server, *http.Client, string, string, string, string, run.Service) {
 	t.Helper()
 	st := testStoreAuth(t)
 	svc := auth.NewService(st.DB, nil)
@@ -28,7 +29,7 @@ func setupWebhookServer(t *testing.T) (*httptest.Server, *http.Client, string, s
 	v := vault.New(st.DB, testMasterKey())
 	psvc := project.New(st.DB, v, stubProber{branch: "main"})
 	tsvc := trigger.New(st.DB, v)
-	rsvc := run.New(st.DB)
+	rsvc := run.New(st.DB, run.WithEnvResolver(trigger.NewEnvironmentResolver(st.DB)))
 	pool := run.NewWorkerPool(rsvc)
 	pool.Start()
 	t.Cleanup(func() { pool.Stop(context.Background()) })
@@ -36,8 +37,8 @@ func setupWebhookServer(t *testing.T) (*httptest.Server, *http.Client, string, s
 	receiver := trigger.NewReceiver(st.DB, v, NewRunCreator(rsvc))
 
 	srv := httptest.NewServer(New(testWebFSAuth(), svc,
-		WithVault(v), WithProjects(psvc), WithTriggers(tsvc),
-		WithRuns(rsvc, pool), WithWebhooks(receiver)))
+		WithVault(v), WithProjects(psvc), WithTriggers(tsvc), WithPipelineSettings(pipeline.NewSettingsService(st.DB, v)),
+		WithRuns(rsvc, pool), WithWebhooks(receiver), WithParameters(run.NewParameterService(st.DB))))
 	t.Cleanup(srv.Close)
 
 	client := newTestClient(t)
@@ -78,12 +79,77 @@ func setupWebhookServer(t *testing.T) (*httptest.Server, *http.Client, string, s
 		`{"events":{"push":true,"tag":false,"pullRequest":false},"branchMappings":[{"branchPattern":"main","environment":"prod","targetServerIds":["srv-1"]}],"unmatchedPolicy":"ignore"}`)
 	_ = resp.Body.Close()
 
-	return srv, client, csrf, projID, token, secret
+	return srv, client, csrf, projID, token, secret, rsvc
+}
+
+func TestManualEnvironmentSelectionAndLegacyParameter(t *testing.T) {
+	srv, client, csrf, projectID, _, _, runs := setupWebhookServer(t)
+	settings := `{"build":{"model":"dockerfile","artifactType":"image","vars":[],"cache":{"enabled":false,"paths":[]}},"environments":[{"name":"test","targetServerIds":[],"envVars":[],"imageRegistry":{"type":"","url":""}},{"name":"prod","targetServerIds":[],"envVars":[],"imageRegistry":{"type":"","url":""}}]}`
+	resp := doJSON(t, client, http.MethodPut, srv.URL+"/api/projects/"+projectID+"/pipeline/settings", csrf, settings)
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("save environments: %d %s", resp.StatusCode, raw)
+	}
+	resp.Body.Close()
+	resp = doJSON(t, client, http.MethodPut, srv.URL+"/api/projects/"+projectID+"/parameters", csrf,
+		`{"parameters":[{"key":"TARGET_ENV","label":"TARGET_ENV","type":"string","default":"test","required":false}]}`)
+	if resp.StatusCode != http.StatusOK {
+		raw, _ := io.ReadAll(resp.Body)
+		t.Fatalf("save legacy parameter: %d %s", resp.StatusCode, raw)
+	}
+	resp.Body.Close()
+	for _, tc := range []struct {
+		name, body, env, param, selected string
+		status                           int
+	}{
+		{"explicit", `{"branch":"main","environment":"test"}`, "test", "test", "test", 201},
+		{"legacy", `{"branch":"main","params":{"TARGET_ENV":"test"}}`, "test", "test", "", 201},
+		{"mapped", `{"branch":"main"}`, "prod", "prod", "", 201},
+		{"empty legacy", `{"branch":"main","params":{"TARGET_ENV":""}}`, "prod", "prod", "", 201},
+		{"matching", `{"branch":"main","environment":"test","params":{"TARGET_ENV":"test"}}`, "test", "test", "test", 201},
+		{"conflict", `{"branch":"main","environment":"test","params":{"TARGET_ENV":"prod"}}`, "", "", "", 422},
+		{"invalid", `{"branch":"main","environment":"missing"}`, "", "", "", 422},
+		{"reserved", `{"branch":"main","params":{"__PIPEWRIGHT_SELECTED_ENVIRONMENT":"prod"}}`, "", "", "", 422},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := doJSON(t, client, http.MethodPost, srv.URL+"/api/projects/"+projectID+"/runs", csrf, tc.body)
+			defer resp.Body.Close()
+			raw, _ := io.ReadAll(resp.Body)
+			if resp.StatusCode != tc.status {
+				t.Fatalf("status %d, want %d: %s", resp.StatusCode, tc.status, raw)
+			}
+			if tc.status != 201 {
+				var failure struct {
+					Error struct {
+						Code string `json:"code"`
+					} `json:"error"`
+				}
+				code := "invalid_environment"
+				if tc.name == "reserved" {
+					code = "invalid_parameter"
+				}
+				if err := json.Unmarshal(raw, &failure); err != nil || failure.Error.Code != code {
+					t.Fatalf("expected %s: %s (%v)", code, raw, err)
+				}
+				return
+			}
+			var dto struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(raw, &dto); err != nil || dto.ID == "" {
+				t.Fatalf("run id: %s %v", raw, err)
+			}
+			stored, err := runs.Get(context.Background(), dto.ID)
+			if err != nil || stored.Trigger.ResolvedEnvironment != tc.env || stored.Trigger.Params["TARGET_ENV"] != tc.param || stored.Trigger.Params[run.SelectedEnvironmentParamKey] != tc.selected {
+				t.Fatalf("resolved run: %+v, error: %v", stored, err)
+			}
+		})
+	}
 }
 
 // TestManualTriggerCreatesAndAdvancesToSuccess 验证手动触发 → 201 → worker 推进到 success。
 func TestManualTriggerCreatesAndAdvancesToSuccess(t *testing.T) {
-	srv, client, csrf, projID, _, _ := setupWebhookServer(t)
+	srv, client, csrf, projID, _, _, _ := setupWebhookServer(t)
 
 	resp := doJSON(t, client, http.MethodPost, srv.URL+"/api/projects/"+projID+"/runs", csrf,
 		`{"branch":"main"}`)
@@ -118,7 +184,7 @@ func TestManualTriggerCreatesAndAdvancesToSuccess(t *testing.T) {
 // TestManualTriggerMissingBranch 验证缺分支 → 400。
 // 分支可选:省略 branch 时由后端取项目默认分支并创建运行(201),不再 400。
 func TestManualTriggerEmptyBranchUsesProjectDefault(t *testing.T) {
-	srv, client, csrf, projID, _, _ := setupWebhookServer(t)
+	srv, client, csrf, projID, _, _, _ := setupWebhookServer(t)
 	resp := doJSON(t, client, http.MethodPost, srv.URL+"/api/projects/"+projID+"/runs", csrf, `{}`)
 	if resp.StatusCode != http.StatusCreated {
 		t.Fatalf("空 branch 应用项目默认分支创建成功(201),got %d", resp.StatusCode)
@@ -146,7 +212,7 @@ func postWebhook(t *testing.T, srvURL, token, event, tokenHdr string, body []byt
 
 // TestWebhookEndpointPublicNoAuthAccepts 验证公开 webhook 端点(无会话/CSRF)验签通过创建运行。
 func TestWebhookEndpointPublicNoAuthAccepts(t *testing.T) {
-	srv, client, csrf, _, token, secret := setupWebhookServer(t)
+	srv, client, csrf, _, token, secret, _ := setupWebhookServer(t)
 
 	body := []byte(`{"ref":"refs/heads/main","after":"abc123"}`)
 	resp := postWebhook(t, srv.URL, token, "Push Hook", secret, body)
@@ -176,7 +242,7 @@ func TestWebhookEndpointPublicNoAuthAccepts(t *testing.T) {
 
 // TestWebhookWrongSecret401 验证错误密钥 → 401,不创建。
 func TestWebhookWrongSecret401(t *testing.T) {
-	srv, _, _, _, token, _ := setupWebhookServer(t)
+	srv, _, _, _, token, _, _ := setupWebhookServer(t)
 	resp := postWebhook(t, srv.URL, token, "Push Hook", "whsec_wrong", []byte(`{"ref":"refs/heads/main","after":"x"}`))
 	if resp.StatusCode != http.StatusUnauthorized {
 		t.Fatalf("expected 401, got %d", resp.StatusCode)
@@ -191,7 +257,7 @@ func TestWebhookWrongSecret401(t *testing.T) {
 
 // TestWebhookDuplicateDelivery 验证同 delivery id 重复 → ignored:duplicate,不重复创建。
 func TestWebhookDuplicateDelivery(t *testing.T) {
-	srv, _, _, _, token, secret := setupWebhookServer(t)
+	srv, _, _, _, token, secret, _ := setupWebhookServer(t)
 	body := []byte(`{"ref":"refs/heads/main","after":"dupcommit"}`)
 
 	post := func() map[string]any {
@@ -222,7 +288,7 @@ func TestWebhookDuplicateDelivery(t *testing.T) {
 
 // TestWebhookBranchNoMatch 验证不匹配分支 → accepted:false。
 func TestWebhookBranchNoMatch(t *testing.T) {
-	srv, _, _, _, token, secret := setupWebhookServer(t)
+	srv, _, _, _, token, secret, _ := setupWebhookServer(t)
 	resp := postWebhook(t, srv.URL, token, "Push Hook", secret, []byte(`{"ref":"refs/heads/dev","after":"d1"}`))
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("expected 200, got %d", resp.StatusCode)

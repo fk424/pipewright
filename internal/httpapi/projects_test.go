@@ -11,6 +11,7 @@ import (
 
 	"github.com/huangchengsir/pipewright/internal/auth"
 	"github.com/huangchengsir/pipewright/internal/project"
+	"github.com/huangchengsir/pipewright/internal/run"
 	"github.com/huangchengsir/pipewright/internal/vault"
 )
 
@@ -102,6 +103,41 @@ func TestProjectCreateAndList(t *testing.T) {
 	_ = json.Unmarshal(listRaw, &list)
 	if len(list) != 1 {
 		t.Fatalf("list len = %d, want 1", len(list))
+	}
+}
+
+func TestProjectListShowsLatestRunStatus(t *testing.T) {
+	srv, client, csrf, projectID, runs := setupRunServer(t)
+	read := func() map[string]any {
+		t.Helper()
+		resp := doJSON(t, client, http.MethodGet, srv.URL+"/api/projects", csrf, "")
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("list projects: %d", resp.StatusCode)
+		}
+		var projects []map[string]any
+		if err := json.NewDecoder(resp.Body).Decode(&projects); err != nil || len(projects) != 1 {
+			t.Fatalf("projects=%v err=%v", projects, err)
+		}
+		return projects[0]
+	}
+	if got := read()["lastRunStatus"]; got != nil {
+		t.Fatalf("empty project last run = %v", got)
+	}
+	if got := read()["lastRunReadable"]; got != true {
+		t.Fatalf("lastRunReadable = %v, want true", got)
+	}
+	first, err := runs.Create(context.Background(), projectID, run.Trigger{Type: run.TriggerManual, Branch: "main", Actor: "admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitRunStatus(t, client, srv, csrf, first.ID, run.StatusSuccess)
+	last := read()
+	if got := last["lastRunStatus"]; got != run.StatusSuccess {
+		t.Fatalf("last run status = %v, want success", got)
+	}
+	if last["lastRunId"] != first.ID || last["lastRunAt"] == nil {
+		t.Fatalf("latest run id/time = %v/%v, want %s/non-null", last["lastRunId"], last["lastRunAt"], first.ID)
 	}
 }
 

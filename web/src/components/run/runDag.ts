@@ -218,7 +218,29 @@ export function buildRunStages(
 ): RunStage[] {
   const runFailed = isRunFailed(runStatus);
   if (pipelineStages.length === 0) {
-    // No pipeline spec: treat each step as its own stage (pure linear)
+    // Live run details do not load mutable pipeline config. When the API has
+    // recorded a stage name, retain that grouping instead of turning every
+    // job into a top-level stage/node. Older runs without stage metadata keep
+    // the historical per-step fallback.
+    if (steps.some((step) => !!step.stage)) {
+      const grouped = new Map<string, RunStep[]>();
+      for (const step of steps) {
+        const key = step.stage || `__step:${step.id}`;
+        const bucket = grouped.get(key) ?? [];
+        bucket.push(step);
+        grouped.set(key, bucket);
+      }
+      return [...grouped.entries()].map(([key, stageSteps]) => ({
+        id: `run-stage:${key}`,
+        name: key.startsWith("__step:") ? stageSteps[0].name : key,
+        needs: [],
+        steps: stageSteps,
+        status: deriveStageStatus(stageSteps),
+        gate: false,
+        blocked: runFailed && stageSteps.length === 0,
+      }));
+    }
+    // No pipeline spec or stage metadata: treat each step as its own stage.
     return steps.map((step) => ({
       id: step.id,
       name: step.name,

@@ -12,11 +12,13 @@ import (
 	"github.com/huangchengsir/pipewright/internal/audit"
 	"github.com/huangchengsir/pipewright/internal/project"
 	"github.com/huangchengsir/pipewright/internal/releaseguard"
+	"github.com/huangchengsir/pipewright/internal/run"
 	"github.com/huangchengsir/pipewright/internal/tenancy"
 )
 
 // projectDTO 是项目对外响应体(冻结契约;camelCase;无明文/无密文)。
-// lastRunStatus / targetServers 本期为占位(null / []),数据由后续 story 填。
+// targetServers remains an unused compatibility field; deployment targets are
+// selected per environment, not bound directly to a project.
 type projectDTO struct {
 	ConfigRevision  string   `json:"configRevision,omitempty"`
 	ID              string   `json:"id"`
@@ -28,6 +30,9 @@ type projectDTO struct {
 	PacEnabled      bool     `json:"pacEnabled"`
 	PRStatusEnabled bool     `json:"prStatusEnabled"`
 	LastRunStatus   *string  `json:"lastRunStatus"`
+	LastRunID       *string  `json:"lastRunId"`
+	LastRunAt       *string  `json:"lastRunAt"`
+	LastRunReadable bool     `json:"lastRunReadable"`
 	TargetServers   []string `json:"targetServers"`
 	CreatedAt       string   `json:"createdAt"`
 	UpdatedAt       string   `json:"updatedAt"`
@@ -49,8 +54,8 @@ func toProjectDTO(p *project.Project) projectDTO {
 		CredentialName:  p.CredentialName,
 		PacEnabled:      p.PacEnabled,
 		PRStatusEnabled: p.PRStatusEnabled,
-		LastRunStatus:   nil,        // 本期占位:尚无运行
-		TargetServers:   []string{}, // 本期占位:空集合
+		LastRunStatus:   nil,
+		TargetServers:   []string{},
 		CreatedAt:       p.CreatedAt.UTC().Format(time.RFC3339),
 		UpdatedAt:       p.UpdatedAt.UTC().Format(time.RFC3339),
 	}
@@ -101,7 +106,7 @@ func atoiDefault(s string, def int) int {
 }
 
 // makeListProjectsHandler 返回 GET /api/projects handler。
-func makeListProjectsHandler(svc project.Service) http.HandlerFunc {
+func makeListProjectsHandler(svc project.Service, runs run.Service) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if svc == nil {
 			writeError(w, http.StatusServiceUnavailable, "internal", "项目服务未初始化")
@@ -117,7 +122,26 @@ func makeListProjectsHandler(svc project.Service) http.HandlerFunc {
 		}
 		out := make([]projectDTO, 0, len(res.Items))
 		for i := range res.Items {
-			out = append(out, toProjectDTO(&res.Items[i]))
+			item := toProjectDTO(&res.Items[i])
+			if runs != nil {
+				latest, err := runs.List(r.Context(), run.ListFilter{ProjectID: item.ID, Page: 1, PageSize: 1})
+				if errors.Is(err, tenancy.ErrForbidden) {
+					// Project visibility does not imply permission to read its runs.
+				} else if err != nil {
+					writeError(w, http.StatusInternalServerError, "internal", "服务器内部错误")
+					return
+				} else {
+					item.LastRunReadable = true
+					if len(latest.Items) > 0 {
+						last := latest.Items[0]
+						item.LastRunStatus = &last.Status
+						item.LastRunID = &last.ID
+						created := last.CreatedAt.UTC().Format(time.RFC3339)
+						item.LastRunAt = &created
+					}
+				}
+			}
+			out = append(out, item)
 		}
 		// 分页元信息经响应头暴露(不破坏数组契约;前端可选读取)。
 		w.Header().Set("X-Total-Count", strconv.Itoa(res.Total))

@@ -253,6 +253,12 @@ func (d *shellDriver) runOwnedToolchain(ctx context.Context, args, display []str
 		}
 		v.ref.CreationUnknown = true
 		_ = d.recordOwnedResource(clean, v, "outcome_unknown")
+		// A cancelled CLI may leave its container running. Only a confirmed
+		// owned object on the same daemon can be stopped; absence alone does
+		// not prove an unknown remote creator has finished.
+		if ctx.Err() != nil {
+			d.stopInterruptedToolchain(clean, v)
+		}
 		return code, runErr
 	}
 	absent, id, inspectErr := d.inspectOwned(clean, v.ref)
@@ -263,4 +269,28 @@ func (d *shellDriver) runOwnedToolchain(ctx context.Context, args, display []str
 		_ = d.recordOwnedResource(clean, v, "outcome_unknown")
 	}
 	return code, runErr
+}
+
+func (d *shellDriver) stopInterruptedToolchain(ctx context.Context, v ownedService) {
+	if v.recordID == "" || v.ref.RuntimeID == "" {
+		return
+	}
+	runtime, err := d.resourceRuntime(ctx)
+	if err != nil || runtime != v.ref.RuntimeID {
+		return
+	}
+	absent, id, err := d.inspectOwned(ctx, v.ref)
+	if err != nil || absent || id == "" {
+		return
+	}
+	v.ref.ID = id
+	// Preserve CreationUnknown until the owned container is removed and an
+	// independent inspect proves its absence. Do not infer completion from rm.
+	if code, err := d.cmdr.Stream(ctx, d.bin, []string{"rm", "-f", id}, "", nil); err != nil || code != 0 {
+		return
+	}
+	absent, _, err = d.inspectOwned(ctx, v.ref)
+	if err == nil && absent {
+		_ = d.recordOwnedResource(ctx, v, "drained")
+	}
 }

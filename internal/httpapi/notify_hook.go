@@ -143,7 +143,12 @@ func NewApprovalNotifier(notifySvc notify.Service, signer *approval.Signer, publ
 				vars.Branch = r.Trigger.Branch
 				vars.Commit = notify.ShortCommit(r.Trigger.Commit)
 				if len(r.Trigger.Params) > 0 {
-					vars.Params = r.Trigger.Params
+					vars.Params = make(map[string]string, len(r.Trigger.Params))
+					for key, value := range r.Trigger.Params {
+						if key != run.SelectedEnvironmentParamKey {
+							vars.Params[key] = value
+						}
+					}
 				}
 			}
 		}

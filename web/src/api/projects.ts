@@ -8,20 +8,16 @@
  * DELETE /api/projects/{id}             → 204       (needs CSRF)
  *
  * credentialName is read-only display; credentialId is the reference.
- * lastRunStatus / targetServers may be null/[] until future stories fill them.
+ * lastRunStatus uses the run API status vocabulary; targetServers is a legacy
+ * compatibility field and does not describe the last run's deployment targets.
  * The API never returns credential plaintext — only credentialName (masked display).
  */
 
 import { http, type HttpOptions } from './http'
 import { configWriteOptions } from './configRevision'
+import type { RunStatus } from './runs'
 
-export type RunStatus =
-  | '成功'
-  | '失败'
-  | '进行中'
-  | '部分失败'
-  | '已回滚'
-  | '排队中'
+export type { RunStatus } from './runs'
 
 export interface Project {
   id: string
@@ -44,8 +40,13 @@ export interface Project {
    * back the commit status (PR check) using the project credential. Best-effort.
    */
   prStatusEnabled: boolean
-  /** null until pipeline runs exist (Story 2.x). */
+  /** Latest visible run status; null when no run is visible. */
   lastRunStatus: RunStatus | null
+  /** Same latest readable run as lastRunStatus; null if absent or inaccessible. */
+  lastRunId?: string | null
+  lastRunAt?: string | null
+  /** False when run history cannot be read; not equivalent to no runs. */
+  lastRunReadable?: boolean
   /** Empty until servers are bound (Story 2.x). */
   targetServers: string[]
   createdAt: string

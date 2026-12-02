@@ -20,6 +20,7 @@ import RunParamsEditor from '../components/RunParamsEditor.vue'
 import TypedRunParams from '../components/TypedRunParams.vue'
 import CredentialSelect from '../components/projects/CredentialSelect.vue'
 import { getParameters, validateParamValues, type ParamDef } from '../api/parameters'
+import { getSettings } from '../api/pipelineSettings'
 import { HttpError } from '../api/http'
 import PermissionGate from '../components/PermissionGate.vue'
 import {usePermission} from '../composables/usePermission'
@@ -31,20 +32,10 @@ import { selectCreatedOnboardingProject } from '../composables/useOnboarding'
 
 // ─── i18n ─────────────────────────────────────────────────────────────────────
 
-const { t } = useI18n()
-
-// Map the Chinese-keyed project RunStatus to the shared `runStatus.*` i18n keys.
-const RUN_STATUS_KEY: Record<RunStatus, string> = {
-  '成功': 'success',
-  '失败': 'failed',
-  '进行中': 'running',
-  '部分失败': 'partial_failed',
-  '已回滚': 'rolled_back',
-  '排队中': 'queued',
-}
+const { t, te } = useI18n()
 
 function runStatusLabel(s: RunStatus): string {
-  return t(`runStatus.${RUN_STATUS_KEY[s]}`)
+  return te(`runStatus.${s}`) ? t(`runStatus.${s}`) : s
 }
 
 // ─── router ───────────────────────────────────────────────────────────────────
@@ -85,12 +76,14 @@ const statusFilter = ref<RunStatus | 'all'>('all')
 
 const STATUS_OPTIONS = computed<Array<{ value: RunStatus | 'all'; label: string }>>(() => [
   { value: 'all',     label: t('projects.statusAll') },
-  { value: '成功',     label: runStatusLabel('成功') },
-  { value: '失败',     label: runStatusLabel('失败') },
-  { value: '进行中',   label: runStatusLabel('进行中') },
-  { value: '部分失败', label: runStatusLabel('部分失败') },
-  { value: '已回滚',   label: runStatusLabel('已回滚') },
-  { value: '排队中',   label: runStatusLabel('排队中') },
+  { value: 'success', label: runStatusLabel('success') },
+  { value: 'failed', label: runStatusLabel('failed') },
+  { value: 'running', label: runStatusLabel('running') },
+  { value: 'waiting_approval', label: runStatusLabel('waiting_approval') },
+  { value: 'waiting_action', label: runStatusLabel('waiting_action') },
+  { value: 'partial_failed', label: runStatusLabel('partial_failed') },
+  { value: 'rolled_back', label: runStatusLabel('rolled_back') },
+  { value: 'queued', label: runStatusLabel('queued') },
 ])
 
 const filteredProjects = computed(() => {
@@ -109,6 +102,10 @@ const filteredProjects = computed(() => {
   }
   return list
 })
+
+function isWebRepository(url: string): boolean {
+  return /^https?:\/\//i.test(url.trim())
+}
 
 // ─── credentials for dropdown ─────────────────────────────────────────────────
 
@@ -549,9 +546,15 @@ async function confirmDelete(): Promise<void> {
 
 const triggerModalOpen   = ref(false)
 const triggerProject     = ref<Project | null>(null)
-const triggerForm        = ref({ branch: '', commit: '' })
+const triggerForm        = ref({ branch: '', commit: '', environment: '' })
 const triggerParams      = ref<Record<string, string>>({})
 const triggerDefs        = ref<ParamDef[]>([])
+const visibleTriggerDefs = computed(() => triggerForm.value.environment
+  ? triggerDefs.value.filter(def => def.key !== 'TARGET_ENV')
+  : triggerDefs.value)
+const triggerEnvironments = ref<string[]>([])
+const triggerEnvironmentsLoading = ref(false)
+const triggerEnvironmentsError = ref(false)
 const triggerBranchError = ref('')
 const triggerBanner      = ref('')
 const triggerSubmitting  = ref(false)
@@ -566,15 +569,34 @@ function openTriggerModal(p: Project, loadReferences = true): void {
   branchOptions.value = []
   commitOptions.value = []
   triggerProject.value     = p
-  triggerForm.value        = { branch: p.defaultBranch || '', commit: '' }
+  triggerForm.value        = { branch: p.defaultBranch || '', commit: '', environment: '' }
   triggerParams.value      = {}
   triggerDefs.value        = []
+  triggerEnvironments.value = []
+  triggerEnvironmentsError.value = false
   triggerBranchError.value = ''
   triggerBanner.value      = ''
   triggerSubmitting.value  = false
   triggerModalOpen.value   = true
   if (loadReferences) void loadBranchOptions(p.id)
   void loadTriggerDefs(p.id)
+  void loadTriggerEnvironments(p.id)
+}
+
+async function loadTriggerEnvironments(projectId: string): Promise<void> {
+  const seq = referenceLoadSeq
+  triggerEnvironmentsLoading.value = can('pipeline.read', projectId)
+  if (!triggerEnvironmentsLoading.value) return
+  try {
+    const settings = await scope.run(() => getSettings(projectId, scope.requestOptions))
+    if (scope.active() && seq === referenceLoadSeq && triggerProject.value?.id === projectId)
+      triggerEnvironments.value = settings.environments.map(env => env.name)
+  } catch {
+    if (scope.active() && seq === referenceLoadSeq && triggerProject.value?.id === projectId)
+      triggerEnvironmentsError.value = true
+  } finally {
+    if (seq === referenceLoadSeq) triggerEnvironmentsLoading.value = false
+  }
 }
 
 // 类型化运行参数定义(P0):有定义 → 弹窗渲染类型化控件;无 → 回退自由 KV。失败静默(降级)。
@@ -663,8 +685,8 @@ async function handleTriggerSubmit(): Promise<void> {
   if (!triggerProject.value) return
 
   // 类型化参数:提交前客户端即时校验(后端仍会再校验一次 422)。
-  if (triggerDefs.value.length) {
-    const verr = validateParamValues(triggerDefs.value, triggerParams.value)
+  if (visibleTriggerDefs.value.length) {
+    const verr = validateParamValues(visibleTriggerDefs.value, triggerParams.value)
     if (verr) {
       triggerBanner.value = verr
       return
@@ -676,9 +698,13 @@ async function handleTriggerSubmit(): Promise<void> {
   try {
     const input: TriggerManualInput = {}
     if (branch) input.branch = branch
+    if (triggerForm.value.environment) input.environment = triggerForm.value.environment
     const commit = triggerForm.value.commit.trim()
     if (commit) input.commit = commit
-    if (Object.keys(triggerParams.value).length) input.params = triggerParams.value
+    const params = { ...triggerParams.value }
+    if (triggerForm.value.environment && triggerDefs.value.some(def => def.key === 'TARGET_ENV'))
+      delete params.TARGET_ENV
+    if (Object.keys(params).length) input.params = params
 
     const id=triggerProject.value.id
     const run: RunDetail = await scope.run(()=>triggerManual(id,input,scope.requestOptions))
@@ -718,17 +744,20 @@ function relativeTime(isoStr: string): string {
   return t('time.dayAgo', { n: d })
 }
 
-// Status pill config — fixed six-word vocabulary, no substitutes
+// Status pill config matches the run API vocabulary.
 type StatusConfig = { dot: string; bg: string; border: string; text: string; pulse: boolean }
 
 const STATUS_CONFIG: Record<RunStatus, StatusConfig> = {
-  '成功':   { dot: 'var(--color-green)',  bg: 'var(--color-green-soft)',  border: 'transparent',            text: 'var(--color-green)',  pulse: false },
-  '失败':   { dot: 'var(--color-red)',    bg: 'var(--color-red-soft)',    border: 'var(--color-red-line)',   text: 'var(--color-red)',    pulse: false },
-  '进行中': { dot: 'var(--color-amber)',  bg: 'var(--color-amber-soft)',  border: 'transparent',            text: 'var(--color-amber)',  pulse: true  },
-  '部分失败': { dot: 'var(--color-red)',  bg: 'var(--color-red-soft)',    border: 'var(--color-red-line)',   text: 'var(--color-red)',    pulse: false },
-  '已回滚': { dot: 'var(--color-amber)',  bg: 'var(--color-amber-soft)',  border: 'var(--color-amber-line)', text: 'var(--color-amber)',  pulse: false },
-  '排队中': { dot: 'var(--color-faint)',  bg: 'var(--color-card-2)',      border: 'var(--color-border-strong)', text: 'var(--color-dim)', pulse: false },
+  success: { dot: 'var(--color-green)', bg: 'var(--color-green-soft)', border: 'transparent', text: 'var(--color-green)', pulse: false },
+  failed: { dot: 'var(--color-red)', bg: 'var(--color-red-soft)', border: 'var(--color-red-line)', text: 'var(--color-red)', pulse: false },
+  running: { dot: 'var(--color-amber)', bg: 'var(--color-amber-soft)', border: 'transparent', text: 'var(--color-amber)', pulse: true },
+  waiting_approval: { dot: 'var(--color-amber)', bg: 'var(--color-amber-soft)', border: 'var(--color-amber-line)', text: 'var(--color-amber)', pulse: false },
+  waiting_action: { dot: 'var(--color-amber)', bg: 'var(--color-amber-soft)', border: 'var(--color-amber-line)', text: 'var(--color-amber)', pulse: false },
+  partial_failed: { dot: 'var(--color-red)', bg: 'var(--color-red-soft)', border: 'var(--color-red-line)', text: 'var(--color-red)', pulse: false },
+  rolled_back: { dot: 'var(--color-amber)', bg: 'var(--color-amber-soft)', border: 'var(--color-amber-line)', text: 'var(--color-amber)', pulse: false },
+  queued: { dot: 'var(--color-faint)', bg: 'var(--color-card-2)', border: 'var(--color-border-strong)', text: 'var(--color-dim)', pulse: false },
 }
+const statusConfig = (status: RunStatus): StatusConfig => STATUS_CONFIG[status] ?? STATUS_CONFIG.queued
 const scope=useIdentityRequestScope(()=>{
  projects.value=[];credentials.value=[];referenceLoadSeq++;commitLoadSeq++
  createModalOpen.value=false;renameModalOpen.value=false;deleteModalOpen.value=false;triggerModalOpen.value=false
@@ -899,16 +928,16 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
               v-if="project.lastRunStatus"
               class="status-pill"
               :style="{
-                background: STATUS_CONFIG[project.lastRunStatus].bg,
-                border: `1px solid ${STATUS_CONFIG[project.lastRunStatus].border}`,
-                color: STATUS_CONFIG[project.lastRunStatus].text,
+                background: statusConfig(project.lastRunStatus).bg,
+                border: `1px solid ${statusConfig(project.lastRunStatus).border}`,
+                color: statusConfig(project.lastRunStatus).text,
               }"
               :aria-label="t('projects.runStatusAria', { status: runStatusLabel(project.lastRunStatus) })"
             >
               <span
                 class="status-dot"
-                :class="{ 'status-dot--pulse': STATUS_CONFIG[project.lastRunStatus].pulse }"
-                :style="{ background: STATUS_CONFIG[project.lastRunStatus].dot }"
+                :class="{ 'status-dot--pulse': statusConfig(project.lastRunStatus).pulse }"
+                :style="{ background: statusConfig(project.lastRunStatus).dot }"
                 aria-hidden="true"
               />
               {{ runStatusLabel(project.lastRunStatus) }}
@@ -922,12 +951,18 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
                 <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22"/>
               </svg>
               <a
+                v-if="isWebRepository(project.repoUrl)"
                 class="repo-url mono"
                 :href="project.repoUrl"
                 target="_blank"
                 rel="noopener noreferrer"
                 :title="project.repoUrl"
-              >{{ project.repoUrl.replace(/^https?:\/\//, '') }}</a>
+              >{{ project.repoUrl.replace(/^https?:\/\//i, '') }}</a>
+              <span
+                v-else
+                class="repo-url mono"
+                :title="project.repoUrl"
+              >{{ project.repoUrl }}</span>
             </div>
             <div class="branch-row">
               <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -940,30 +975,16 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
           <!-- Divider -->
           <div class="card-divider" aria-hidden="true" />
 
-          <!-- Last run: empty placeholder or status -->
-          <div class="card-meta-row">
+          <!-- Only show absence when the run listing was actually readable. -->
+          <div v-if="project.lastRunReadable" class="card-meta-row">
             <span class="meta-label">{{ t('projects.lastRun') }}</span>
-            <span
-              v-if="!project.lastRunStatus"
-              class="meta-empty"
-            >{{ t('projects.noRun') }}</span>
-            <span
-              v-else
+            <RouterLink
+              v-if="project.lastRunId && project.lastRunAt"
               class="meta-value"
-              :style="{ color: STATUS_CONFIG[project.lastRunStatus].text }"
-            >{{ runStatusLabel(project.lastRunStatus) }}</span>
-          </div>
-
-          <!-- Target servers: empty placeholder or list -->
-          <div class="card-meta-row">
-            <span class="meta-label">{{ t('projects.targetServers') }}</span>
-            <span
-              v-if="!project.targetServers || project.targetServers.length === 0"
-              class="meta-empty"
-            >{{ t('projects.notBound') }}</span>
-            <span v-else class="meta-value">
-              {{ project.targetServers.join(', ') }}
-            </span>
+              :to="{ name: 'run-detail', params: { id: project.lastRunId } }"
+              :title="new Date(project.lastRunAt).toLocaleString()"
+            >{{ relativeTime(project.lastRunAt) }}</RouterLink>
+            <span v-else class="meta-empty">{{ t('projects.noRun') }}</span>
           </div>
 
           <!-- Credential reference: display name + masked, never plaintext -->
@@ -1138,6 +1159,18 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
             >{{ triggerBranchError }}</span>
           </div>
 
+          <div class="field">
+            <label class="field-label" for="trigger-environment">{{ t('runs.fieldEnvironment') }}</label>
+            <div class="select-wrap">
+              <select id="trigger-environment" v-model="triggerForm.environment" class="field-select"
+                :disabled="triggerSubmitting || triggerEnvironmentsLoading || triggerEnvironmentsError">
+                <option value="">{{ t('runs.environmentFromBranch') }}</option>
+                <option v-for="environment in triggerEnvironments" :key="environment" :value="environment">{{ environment }}</option>
+              </select>
+            </div>
+            <span v-if="triggerEnvironmentsError" class="field-error" role="status">{{ t('runs.environmentLoadFailed') }}</span>
+          </div>
+
           <!-- Commit (optional) -->
           <div class="field">
             <label class="field-label" for="trigger-commit">
@@ -1164,16 +1197,16 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
           <div class="field">
             <label class="field-label">
               {{ t('projects.params') }}
-              <span class="field-hint-inline">{{ triggerDefs.length ? t('projects.paramsHintTyped') : t('projects.paramsHintFree') }}</span>
+              <span class="field-hint-inline">{{ visibleTriggerDefs.length ? t('projects.paramsHintTyped') : t('projects.paramsHintFree') }}</span>
             </label>
             <TypedRunParams
-              v-if="triggerDefs.length"
+              v-if="visibleTriggerDefs.length"
               :key="`typed-${triggerProject.id}`"
-              :defs="triggerDefs"
+              :defs="visibleTriggerDefs"
               v-model="triggerParams"
             />
             <RunParamsEditor
-              v-else
+              v-else-if="!triggerDefs.length"
               :key="triggerProject.id"
               v-model="triggerParams"
               :disabled="triggerSubmitting"

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/huangchengsir/pipewright/internal/tenancy"
+	"log"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,6 +103,17 @@ func WithDriver(d Driver) BuilderOption {
 	return func(b *Builder) {
 		if d != nil {
 			b.driver = d
+		}
+	}
+}
+
+// WithUnavailableLocalDriver keeps DAG execution available for SSH runners
+// when the controller has no container CLI. Local container commands fail
+// explicitly rather than silently running as a stub.
+func WithUnavailableLocalDriver() BuilderOption {
+	return func(b *Builder) {
+		if _, err := detectBinary(lookPath); errors.Is(err, ErrNoContainerCLI) {
+			b.driver = &shellDriver{bin: "docker", cmdr: unavailableLocalCommander{}}
 		}
 	}
 }
@@ -346,7 +358,7 @@ func (b *Builder) Run(ctx context.Context, r *run.Run, sink run.StepSink) error 
 		if err := sink.StepRunning(ctx, ordinal); err != nil {
 			return err
 		}
-		cs.Env = scriptEnv(settings, r.Trigger.ResolvedEnvironment, r.Trigger.Params, nil, cs.Env)
+		cs.Env = appendSourceEnv(ctx, r, scriptEnv(settings, r.Trigger.ResolvedEnvironment, r.Trigger.Params, nil, cs.Env))
 		b.restoreCache(ctx, b.lineSink(sink, ordinal), cc, r.Trigger.Branch, workspace)
 		serr := b.scriptEvidenceBuilder(sink).runScriptStep(ctx, sink, ordinal, cs, workspace, cc)
 		if serr != nil {
@@ -575,9 +587,17 @@ func (b *Builder) buildArgs(ctx context.Context, vars []pipeline.BuildVar) (plai
 
 func (b *Builder) buildEnv(ctx context.Context, vars []pipeline.BuildVar) []string {
 	var env []string
-	for _, v := range b.resolveBuildVars(ctx, vars) {
+	resolved := b.resolveBuildVars(ctx, vars)
+	for _, v := range resolved {
 		env = append(env, v.Key+"="+v.Value)
 	}
+	for _, v := range resolved {
+		if v.Key == "TARGET_ENV" {
+			log.Printf("[run-params] phase=build-env TARGET_ENV=%q len=%d secret=%t", v.Value, len(v.Value), v.Secret)
+			return env
+		}
+	}
+	log.Printf("[run-params] phase=build-env TARGET_ENV=absent")
 	return env
 }
 

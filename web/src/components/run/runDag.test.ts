@@ -105,6 +105,18 @@ describe('buildRunStages 节点级分组', () => {
     expect(build!.steps.map((s) => s.name)).toEqual(['A', 'B', 'C'])
     expect(build!.status).toBe('running') // 任一运行 → 阶段运行
   })
+
+  it('没有 pipeline spec 时仍按 step.stage 把同一阶段的 jobs 合并', () => {
+    const steps: RunStep[] = [
+      { ...mkStep('shell', 'Run shell command', 'failed'), stage: 'Build command' },
+      { ...mkStep('cns', 'cns', 'skipped'), stage: 'Build command' },
+    ]
+    const result = buildRunStages(steps, [])
+    expect(result).toHaveLength(1)
+    expect(result[0].name).toBe('Build command')
+    expect(result[0].steps.map((step) => step.name)).toEqual(['Run shell command', 'cns'])
+    expect(result[0].status).toBe('failed')
+  })
 })
 
 // ─── buildRunStages ───────────────────────────────────────────────────────────

@@ -1,6 +1,7 @@
 package build
 
 import (
+	"log"
 	"strings"
 
 	"github.com/huangchengsir/pipewright/internal/pipeline"
@@ -34,6 +35,16 @@ func scriptEnv(settings *pipeline.Settings, envName string, params map[string]st
 	vars := append(runParamsAsEnv(params), upstream...)
 	vars = append(vars, projectBuildVars(settings, envName)...)
 	vars = append(vars, node...)
+	// A value explicitly supplied for this run wins over inherited, project,
+	// environment, and node declarations with the same key.
+	if value, ok := params["TARGET_ENV"]; ok {
+		vars = append(vars, pipeline.BuildVar{Key: "TARGET_ENV", Value: value})
+	}
+	if value, ok := params["TARGET_ENV"]; ok {
+		log.Printf("[run-params] phase=script-env environment=%s TARGET_ENV=%q len=%d", envName, value, len(value))
+	} else {
+		log.Printf("[run-params] phase=script-env environment=%s TARGET_ENV=absent", envName)
+	}
 	return append(vars, pipewrightEnvVar())
 }
 

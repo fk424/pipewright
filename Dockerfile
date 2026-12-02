@@ -35,7 +35,7 @@ RUN go build \
 RUN mkdir -p /data
 
 # ---- 运行镜像 ----
-FROM docker:cli
+FROM alpine:3.24
 COPY --from=build /pipewright /pipewright
 COPY --from=build /app/LICENSE /app/THIRD_PARTY_NOTICES /licenses/
 COPY --from=build --chown=65532:65532 /data /data

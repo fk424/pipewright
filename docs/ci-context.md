@@ -20,6 +20,21 @@
 `CI_COMMIT_ID` 是便于展示的短标识，不保证全局唯一。需要精确识别提交时使用 `CI_COMMIT_SHA`。
 `CI_COMMIT_SHORT_SHA` 不作为系统变量自动注入，短 SHA 请使用 `CI_COMMIT_ID`。
 
+## 运行环境
+
+脚本容器（包括 `cns` 脚本节点）还会收到以下运行上下文变量，与是否存在源码阶段无关：
+
+| 变量 | 含义 |
+| --- | --- |
+| `PIPEWRIGHT_SELECTED_ENVIRONMENT` | 手动触发页面明确选择的环境名；留空表示没有手动选择。自动触发时始终为空。 |
+| `PIPEWRIGHT_RESOLVED_ENVIRONMENT` | 本次 Run 最终确定的环境名（手动选择或分支映射的结果）；未解析到环境时为空。 |
+
+例如手动选择 `prod`、分支映射到 `test` 时，两个值都是 `prod`；不手动选择时前者为空、后者为 `test`。这些变量是平台注入的上下文，运行参数或节点变量中的同名键不能覆盖它们。旧的 `TARGET_ENV` 运行参数不等同于手动选择来源。
+
+```sh
+printf 'selected=%s resolved=%s\n' "$PIPEWRIGHT_SELECTED_ENVIRONMENT" "$PIPEWRIGHT_RESOLVED_ENVIRONMENT"
+```
+
 ## 在流水线中使用
 
 在真实 DAG 流水线中设置一个源码阶段，并让使用变量的阶段直接或间接依赖它：

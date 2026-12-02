@@ -3,14 +3,16 @@ import { flushPromises,mount,type VueWrapper } from '@vue/test-utils'
 import { createMemoryHistory,createRouter,RouterView } from 'vue-router'
 import { afterEach,beforeEach,describe,expect,it,vi } from 'vitest'
 import { access } from '../api/access'
+import { getParameters } from '../api/parameters'
 import { usePermissionStore } from '../stores/permissions'
 import { useSessionStore } from '../stores/session'
 import Runs from './Runs.vue'
 
-const api=vi.hoisted(()=>({list:vi.fn(),projects:vi.fn(),trigger:vi.fn()}))
+const api=vi.hoisted(()=>({list:vi.fn(),projects:vi.fn(),trigger:vi.fn(),settings:vi.fn()}))
 vi.mock('../api/access',()=>({access:{decisions:vi.fn()}}))
 vi.mock('../api/runs',()=>({listRuns:api.list,triggerManual:api.trigger}))
 vi.mock('../api/projects',()=>({listProjects:api.projects}))
+vi.mock('../api/pipelineSettings',()=>({getSettings:api.settings}))
 vi.mock('../api/parameters',async original=>({...await original<typeof import('../api/parameters')>(),getParameters:vi.fn().mockResolvedValue([])}))
 const row={id:'r1',projectId:'p1',projectName:'Project A',status:'failed',trigger:{type:'manual',branch:'trunk',commit:'abc',actor:'fixture'},createdAt:'2026-10-30T00:00:00Z',durationMs:1000}
 const team=(teamId='team-a')=>expect.objectContaining({headers:{'X-Pipewright-Team':teamId},signal:expect.any(AbortSignal)})
@@ -38,10 +40,13 @@ beforeEach(()=>{
   api.list.mockResolvedValue({items:[row],total:42,page:1})
   api.projects.mockResolvedValue([{id:'p1',name:'Project A',defaultBranch:'trunk'},{id:'p2',name:'Read only project'}])
   api.trigger.mockResolvedValue({id:'manual'})
+  api.settings.mockResolvedValue({environments:[{name:'test'},{name:'prod'}]})
+  vi.mocked(getParameters).mockResolvedValue([])
   vi.mocked(access.decisions).mockImplementation(async(id,queries)=>({
     teamId:id,userId:'u',revision:1,modeEpoch:1,catalogVersion:1,
     allowed:queries.map(q=>id==='team-a'&&(
       (q.action==='run.read'&&q.resourceId==='r1')||
+      (q.action==='pipeline.read'&&q.resourceId==='p1')||
       (q.action==='run.start'&&q.resourceId==='p1'&&q.create===true&&canStart)
     )),
   }))
@@ -49,6 +54,37 @@ beforeEach(()=>{
 afterEach(()=>{wrapper?.unmount();wrapper=undefined;vi.restoreAllMocks()})
 
 describe('actual run list filters and trigger dismissal',()=>{
+  it('selects the configured environment independently of branch and resets on project change',async()=>{
+    const {view}=await render()
+    await view.get('.btn-run').trigger('click')
+    await view.get('#trigger-project').setValue('p1')
+    await settle()
+    expect(api.settings).toHaveBeenCalledWith('p1',team())
+    expect(view.findAll('#trigger-environment option').map(option=>option.attributes('value'))).toEqual(['','test','prod'])
+    await view.get('#trigger-branch').setValue('master')
+    await view.get('#trigger-environment').setValue('prod')
+    await view.get('#trigger-project').setValue('p2')
+    expect((view.get('#trigger-environment').element as HTMLSelectElement).value).toBe('')
+    await view.get('#trigger-project').setValue('p1')
+    await settle()
+    await view.get('#trigger-environment').setValue('prod')
+    await view.get('form.modal-form').trigger('submit')
+    await settle()
+    expect(api.trigger).toHaveBeenCalledWith('p1',{branch:'master',environment:'prod'},team())
+  })
+  it('uses the environment selector instead of an obsolete typed TARGET_ENV default',async()=>{
+    vi.mocked(getParameters).mockResolvedValue([{key:'TARGET_ENV',label:'TARGET_ENV',type:'string',default:'test',required:false}])
+    const {view}=await render()
+    await view.get('.btn-run').trigger('click')
+    await view.get('#trigger-project').setValue('p1')
+    await settle()
+    await view.get('#trigger-environment').setValue('prod')
+    await settle()
+    expect(view.find('#tp-TARGET_ENV').exists()).toBe(false)
+    await view.get('form.modal-form').trigger('submit')
+    await settle()
+    expect(api.trigger).toHaveBeenCalledWith('p1',{branch:'trunk',environment:'prod'},team())
+  })
   it('retries the exact applied run-list query through its load-error retry button',async()=>{
     api.list.mockRejectedValueOnce(new Error('temporary'))
     const {view}=await render('/runs?status=failed&q=read-only&page=2')

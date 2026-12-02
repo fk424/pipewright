@@ -187,7 +187,8 @@ func TestEffectiveScriptVariablesAtDriverBoundary(t *testing.T) {
 				want := map[string]string{
 					"GLOBAL": "global", "PARAM": "param", "UPSTREAM": "upstream", "BUILD_ORDER": "build", "ENV_ORDER": "build",
 					"NODE_ORDER": "node", "PLAIN_WINS": "old-secret-value", "SECRET_WINS": "old-plain",
-					"PIPEWRIGHT_ENV": pipewrightEnvVar().Value,
+					"PIPEWRIGHT_ENV":                  pipewrightEnvVar().Value,
+					"PIPEWRIGHT_SELECTED_ENVIRONMENT": "", "PIPEWRIGHT_RESOLVED_ENVIRONMENT": envName,
 				}
 				if envName == "prod" {
 					want["ENV"], want["ENV_ORDER"], want["PLAIN_WINS"], want["SECRET_WINS"] = "selected", "environment", "last-plain", "new-secret-value"
@@ -195,8 +196,8 @@ func TestEffectiveScriptVariablesAtDriverBoundary(t *testing.T) {
 				if !reflect.DeepEqual(got, want) {
 					t.Fatalf("script vars = %v, want %v", got, want)
 				}
-				if last := call.env[len(call.env)-1]; last != "PIPEWRIGHT_ENV="+pipewrightEnvVar().Value {
-					t.Fatalf("system env must be last, got %q", last)
+				if got["PIPEWRIGHT_ENV"] != pipewrightEnvVar().Value {
+					t.Fatalf("system env was overridden: %v", got)
 				}
 			})
 		}
@@ -283,8 +284,8 @@ func TestLegacyBuilderUsesSelectedVariables(t *testing.T) {
 					t.Fatalf("legacy guessed environment: %v", vars)
 				}
 			}
-			if last := drv.calls[1].env[len(drv.calls[1].env)-1]; last != "PIPEWRIGHT_ENV="+pipewrightEnvVar().Value {
-				t.Fatalf("legacy system env is not last: %q", last)
+			if script["PIPEWRIGHT_ENV"] != pipewrightEnvVar().Value || script["PIPEWRIGHT_RESOLVED_ENVIRONMENT"] != envName {
+				t.Fatalf("legacy system env was overridden: %v", script)
 			}
 			if settings.Steps[0].Env[0].Value != "node-plain" || len(settings.Steps[0].Env) != 3 || len(settings.Build.Vars) != 3 {
 				t.Fatal("legacy mutated settings")

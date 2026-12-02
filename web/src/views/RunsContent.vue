@@ -29,6 +29,7 @@ import {
   type ParamDef,
 } from "../api/parameters";
 import { listProjects, type Project } from "../api/projects";
+import { getSettings } from "../api/pipelineSettings";
 import { HttpError } from "../api/http";
 
 const { t } = useI18n();
@@ -254,9 +255,16 @@ const triggerDraftGeneration = ref(0);
 const projects = ref<Project[]>([]);
 const projectsLoading = ref(false);
 const projectsLoadError = ref(false);
-const triggerForm = ref({ projectId: "", branch: "", commit: "" });
+const triggerForm = ref({ projectId: "", branch: "", commit: "", environment: "" });
+const triggerEnvironments = ref<string[]>([]);
+const triggerEnvironmentsLoading = ref(false);
+const triggerEnvironmentsError = ref(false);
+let environmentRequest = 0;
 const triggerParams = ref<Record<string, string>>({});
 const triggerDefs = ref<ParamDef[]>([]);
+const visibleTriggerDefs = computed(() => triggerForm.value.environment
+  ? triggerDefs.value.filter(def => def.key !== 'TARGET_ENV')
+  : triggerDefs.value);
 const triggerBranchError = ref("");
 const triggerProjectError = ref("");
 const triggerBanner = ref("");
@@ -269,6 +277,22 @@ const triggerProjects=computed(()=>projects.value.filter(p=>can('run.start',p.id
 const canTrigger=computed(()=>can('run.start',triggerForm.value.projectId,true));
 const parameterPermission=usePermission(()=>({action:'pipeline.read',resourceId:triggerForm.value.projectId}));
 watch(canTrigger,allowed=>{if(!allowed){triggerParams.value={};triggerDefs.value=[];triggerBanner.value=''}});
+watch(()=>[triggerForm.value.projectId,parameterPermission.allowed.value] as const,async ([pid,allowed])=>{
+  const request=++environmentRequest;
+  triggerEnvironments.value=[];
+  triggerEnvironmentsError.value=false;
+  triggerEnvironmentsLoading.value=!!pid&&allowed;
+  if(!pid||!allowed)return;
+  try {
+    const settings=await scope.run(()=>getSettings(pid,scope.requestOptions));
+    if(request===environmentRequest&&scope.active()&&triggerForm.value.projectId===pid)
+      triggerEnvironments.value=settings.environments.map(env=>env.name);
+  } catch {
+    if(request===environmentRequest&&scope.active())triggerEnvironmentsError.value=true;
+  } finally {
+    if(request===environmentRequest)triggerEnvironmentsLoading.value=false;
+  }
+});
 const selectedProject = computed<Project | undefined>(() =>
   projects.value.find((p) => p.id === triggerForm.value.projectId),
 );
@@ -289,7 +313,7 @@ async function loadProjectsForTrigger(): Promise<void> {
 
 function openTriggerModal(): void {
   if(!scope.active()||!triggerProjects.value.length)return;
-  triggerForm.value = { projectId: "", branch: "", commit: "" };
+  triggerForm.value = { projectId: "", branch: "", commit: "", environment: "" };
   triggerParams.value = {};
   triggerDefs.value = [];
   triggerBranchError.value = "";
@@ -308,6 +332,7 @@ function closeTriggerModal(): void {
 
 function onProjectSelect(): void {
   triggerProjectError.value = "";
+  triggerForm.value.environment = "";
   // Auto-fill branch from project's defaultBranch when user picks a project
   const proj = selectedProject.value;
   if (proj && !triggerForm.value.branch) {
@@ -344,8 +369,8 @@ async function handleTriggerSubmit(event: SubmitEvent): Promise<void> {
   }
   if (!ok) return;
 
-  if (triggerDefs.value.length) {
-    const verr = validateParamValues(triggerDefs.value, triggerParams.value);
+  if (visibleTriggerDefs.value.length) {
+    const verr = validateParamValues(visibleTriggerDefs.value, triggerParams.value);
     if (verr) {
       triggerBanner.value = verr;
       return;
@@ -355,10 +380,13 @@ async function handleTriggerSubmit(event: SubmitEvent): Promise<void> {
   triggerSubmitting.value = true;
   try {
     const input: TriggerManualInput = { branch };
+    if (triggerForm.value.environment) input.environment = triggerForm.value.environment;
     const commit = triggerForm.value.commit.trim();
     if (commit) input.commit = commit;
-    if (Object.keys(triggerParams.value).length)
-      input.params = triggerParams.value;
+    const params = { ...triggerParams.value };
+    if (triggerForm.value.environment && triggerDefs.value.some(def => def.key === 'TARGET_ENV'))
+      delete params.TARGET_ENV;
+    if (Object.keys(params).length) input.params = params;
 
     const run: RunDetail = await scope.run(()=>triggerManual(
       triggerForm.value.projectId, input, scope.requestOptions,
@@ -534,7 +562,7 @@ function triggerTypeLabel(type: "webhook" | "manual"): string {
 function isFailedStatus(status: RunStatus): boolean {
   return status === "failed" || status === "partial_failed";
 }
-const scope=useIdentityRequestScope(()=>{disposed=true;requestGeneration++;listAbort?.abort();runs.value=[];totalRuns.value=0;projects.value=[];triggerModalOpen.value=false;triggerParams.value={};triggerDefs.value=[];triggerForm.value={projectId:'',branch:'',commit:''};loadError.value='';loadState.value='idle';triggerBanner.value=''},undefined,()=>{loadState.value='error';loadError.value=t('runs.errLoadFailedCode',{n:403})})
+const scope=useIdentityRequestScope(()=>{disposed=true;requestGeneration++;environmentRequest++;listAbort?.abort();runs.value=[];totalRuns.value=0;projects.value=[];triggerModalOpen.value=false;triggerParams.value={};triggerDefs.value=[];triggerEnvironments.value=[];triggerForm.value={projectId:'',branch:'',commit:'',environment:''};loadError.value='';loadState.value='idle';triggerBanner.value=''},undefined,()=>{loadState.value='error';loadError.value=t('runs.errLoadFailedCode',{n:403})})
 watch(
   () => route.fullPath,
   () => {
@@ -1048,6 +1076,18 @@ watch(
             >
           </div>
 
+          <div class="field">
+            <label class="field-label" for="trigger-environment">{{ t("runs.fieldEnvironment") }}</label>
+            <div class="select-wrap">
+              <select id="trigger-environment" v-model="triggerForm.environment" class="field-select"
+                :disabled="triggerSubmitting || !canTrigger || triggerEnvironmentsLoading || triggerEnvironmentsError">
+                <option value="">{{ t("runs.environmentFromBranch") }}</option>
+                <option v-for="environment in triggerEnvironments" :key="environment" :value="environment">{{ environment }}</option>
+              </select>
+            </div>
+            <span v-if="triggerEnvironmentsError" class="field-error" role="status">{{ t("runs.environmentLoadFailed") }}</span>
+          </div>
+
           <!-- Commit (optional) -->
           <div class="field">
             <label class="field-label" for="trigger-commit">
@@ -1072,19 +1112,19 @@ watch(
             <label class="field-label">
               {{ t("runs.fieldParams") }}
               <span class="field-hint-inline">{{
-                triggerDefs.length
+                visibleTriggerDefs.length
                   ? t("runs.fieldParamsHintTyped")
                   : t("runs.fieldParamsHintFree")
               }}</span>
             </label>
             <TypedRunParams
-              v-if="triggerDefs.length"
+              v-if="visibleTriggerDefs.length"
               :key="`typed-${triggerForm.projectId}`"
-              :defs="triggerDefs"
+              :defs="visibleTriggerDefs"
               v-model="triggerParams"
             />
             <RunParamsEditor
-              v-else
+              v-else-if="!triggerDefs.length"
               v-model="triggerParams"
               :disabled="triggerSubmitting"
             />

@@ -2,6 +2,7 @@ package build
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"sync"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	"github.com/huangchengsir/pipewright/internal/pipeline"
 	"github.com/huangchengsir/pipewright/internal/project"
 	"github.com/huangchengsir/pipewright/internal/run"
+	"github.com/huangchengsir/pipewright/internal/target"
 	"github.com/huangchengsir/pipewright/internal/vault"
 )
 
@@ -271,6 +273,32 @@ func TestDetectDriverNoCLI(t *testing.T) {
 	_, err := DetectDriver(newFakeCommander())
 	if err != ErrNoContainerCLI {
 		t.Fatalf("expected ErrNoContainerCLI, got %v", err)
+	}
+}
+
+func TestBuilderWithoutLocalCLIKeepsRemoteExecutionAvailable(t *testing.T) {
+	old := lookPath
+	t.Cleanup(func() { lookPath = old })
+	lookPath = func(string) (string, error) { return "", errNotFound }
+	b, err := NewBuilder(nil, nil, nil, WithUnavailableLocalDriver())
+	if err != nil {
+		t.Fatalf("DAG builder must initialize without a controller CLI: %v", err)
+	}
+	_, _, code, err := b.driver.(*shellDriver).cmdr.Run(context.Background(), "docker", []string{"info"}, "")
+	if code != -1 || !errors.Is(err, ErrNoContainerCLI) {
+		t.Fatalf("local command should fail explicitly: code=%d err=%v", code, err)
+	}
+	remote := NewRemoteDriver(&fakeRemoteExecer{result: &target.ExecResult{ExitCode: 0}}, "runner", "docker")
+	copyBuilder := *b
+	copyBuilder.driver = remote
+	if copyBuilder.driver.Binary() != "docker" {
+		t.Fatal("remote runner driver unavailable")
+	}
+	rep := newPushReport()
+	stage := pipeline.Stage{ID: "build", Jobs: []pipeline.Job{{ID: "image", Type: "build_image"}}}
+	err = NewStageExecutor(b, nil)(context.Background(), &run.Run{ProjectID: "p1"}, stage, rep)
+	if !errors.Is(err, ErrNoContainerCLI) || len(rep.logs) == 0 || !strings.Contains(strings.Join(rep.logs, "\n"), "SSH Runner") {
+		t.Fatalf("missing actionable local CLI failure: err=%v logs=%v", err, rep.logs)
 	}
 }
 

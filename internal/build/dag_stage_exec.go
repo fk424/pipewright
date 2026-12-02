@@ -110,6 +110,15 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 		if ex, ok := runretry.ExecutionFrom(ctx); ok {
 			return b.runRecoveryStage(ctx, r, stage, rep, reportSink, ex)
 		}
+		// Fail the whole stage during initialization. Do not start a container
+		// job merely to discover that the controller has no local CLI.
+		if b.localContainerCLIUnavailable() && stageNeedsContainerCLI(stage) {
+			_ = rep.Log(ctx, streamStderr, localContainerCLIUnavailableMessage)
+			for _, job := range stage.Jobs {
+				_ = rep.JobDone(context.WithoutCancel(ctx), job.ID, run.StepSkipped)
+			}
+			return ErrNoContainerCLI
+		}
 		if kubernetesStage(stage) {
 			if len(stage.Jobs) != 1 {
 				return pipeline.ErrKubernetesConfig
@@ -209,7 +218,7 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 			workspace string
 			commitTag = "latest"
 		)
-		if needsBuild || hasPost || hasPushJob || needsDeployDefaults {
+		if (needsBuild || hasPost || hasPushJob || needsDeployDefaults) && !(b.localContainerCLIUnavailable() && containerJobInStage(stage)) {
 			p, s, perr := b.resolve(ctx, r)
 			if perr != nil {
 				_ = rep.Log(ctx, streamStderr, "无法加载项目构建配置:"+perr.Error())
@@ -217,7 +226,7 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 			}
 			proj, settings = p, s
 		}
-		needStageWS := hasPost || (needsBuild && !hasJobDAG)
+		needStageWS := hasPost || (needsBuild && !hasJobDAG && !(b.localContainerCLIUnavailable() && containerJobInStage(stage)))
 		if needStageWS {
 			ws, mkErr := mkTempWorkspace()
 			if mkErr != nil {
@@ -275,6 +284,12 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 					if canceled(ctx) {
 						return run.ErrCanceled
 					}
+					if b.localContainerCLIUnavailable() && jobNeedsContainerCLI(jb) {
+						_ = rep.Log(ctx, streamStderr, localContainerCLIUnavailableMessage)
+						_ = rep.JobRunning(ctx, jb.ID)
+						_ = rep.JobDone(ctx, jb.ID, run.StepFailed)
+						return ErrNoContainerCLI
+					}
 					_ = rep.JobRunning(ctx, jb.ID)
 					jrep := rep.JobReporter(jb.ID)
 					jsink := &reporterSink{rep: jrep}
@@ -308,6 +323,12 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 					if canceled(ctx) {
 						return run.ErrCanceled
 					}
+					if b.localContainerCLIUnavailable() && jobNeedsContainerCLI(jb) {
+						_ = rep.Log(ctx, streamStderr, localContainerCLIUnavailableMessage)
+						_ = rep.JobRunning(ctx, jb.ID)
+						_ = rep.JobDone(ctx, jb.ID, run.StepFailed)
+						return ErrNoContainerCLI
+					}
 					_ = rep.JobRunning(ctx, jb.ID)
 					jrep := rep.JobReporter(jb.ID)
 					if imageRep, ok := jrep.(*imageStageReporter); ok {
@@ -332,6 +353,12 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 			for _, jb := range stage.Jobs {
 				if strings.TrimSpace(jb.Type) != "push_image" {
 					continue
+				}
+				if b.localContainerCLIUnavailable() && jobNeedsContainerCLI(jb) {
+					_ = rep.Log(ctx, streamStderr, localContainerCLIUnavailableMessage)
+					_ = rep.JobRunning(ctx, jb.ID)
+					_ = rep.JobDone(ctx, jb.ID, run.StepFailed)
+					return ErrNoContainerCLI
 				}
 				_ = rep.JobRunning(ctx, jb.ID)
 				err := b.runPushImageJob(ctx, r, stage, jb, rep.JobReporter(jb.ID), proj, settings, images)
@@ -386,6 +413,42 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 		}
 		return jobErr
 	}
+}
+
+const localContainerCLIUnavailableMessage = "中控机未安装容器 CLI (docker/nerdctl/podman)；本阶段未执行。请为项目绑定可用的 SSH Runner，或在中控机安装容器 CLI。"
+
+func (b *Builder) localContainerCLIUnavailable() bool {
+	d, ok := b.driver.(*shellDriver)
+	if !ok {
+		return false
+	}
+	_, ok = d.cmdr.(unavailableLocalCommander)
+	return ok
+}
+
+func stageNeedsContainerCLI(stage pipeline.Stage) bool {
+	if len(stage.Services) > 0 || len(stage.Post) > 0 {
+		return true
+	}
+	for _, job := range stage.Jobs {
+		if isScriptJob(job.Type) || isBuildImageJob(job.Type) || strings.TrimSpace(job.Type) == "push_image" {
+			return true
+		}
+	}
+	return false
+}
+
+func jobNeedsContainerCLI(job pipeline.Job) bool {
+	return isScriptJob(job.Type) || isBuildImageJob(job.Type) || strings.TrimSpace(job.Type) == "push_image"
+}
+
+func containerJobInStage(stage pipeline.Stage) bool {
+	for _, job := range stage.Jobs {
+		if jobNeedsContainerCLI(job) {
+			return true
+		}
+	}
+	return false
 }
 
 // defaultJobDAGConcurrency 是「阶段内 job 级 DAG」的并发上限。阶段之间已可能并行,故 job 级再
@@ -484,6 +547,10 @@ func (b *Builder) runStageJobsDAG(
 		jsink := &reporterSink{rep: jrep}
 
 		jobErr := func() error {
+			if b.localContainerCLIUnavailable() && jobNeedsContainerCLI(jb) {
+				_ = jrep.Log(ctx, streamStderr, localContainerCLIUnavailableMessage)
+				return ErrNoContainerCLI
+			}
 			switch {
 			case isScriptJob(jb.Type):
 				out, err := b.runScriptJobIsolated(ctx, jsink, jrep, r, jb, stage, proj, settings, svcNetwork, upstreamEnv, reportSink)
@@ -1216,6 +1283,9 @@ func runParamsAsEnv(params map[string]string) []pipeline.BuildVar {
 	}
 	out := make([]pipeline.BuildVar, 0, len(params))
 	for k, v := range params {
+		if k == run.SelectedEnvironmentParamKey {
+			continue
+		}
 		out = append(out, pipeline.BuildVar{Key: k, Value: v, Secret: false})
 	}
 	return out

@@ -22,6 +22,7 @@ export default {
   breadcrumbAria: 'Breadcrumb navigation',
   breadcrumbProjects: 'Projects',
   title: 'Pipeline Configuration',
+  errActiveRuns: 'A run or unverified resource cleanup still blocks configuration changes. Review the blockers in configuration maintenance before retrying.',
 
   // ─── tabs ───────────────────────────────────────────────────────
   tabCanvas: 'Pipeline Canvas',

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"regexp"
 	"strings"
 	"sync"
@@ -261,9 +262,11 @@ func (s *service) Create(ctx context.Context, projectID string, trigger Trigger)
 	if params == nil {
 		params = map[string]string{}
 	}
-	paramsJSON, err := json.Marshal(params)
-	if err != nil {
-		return nil, fmt.Errorf("run: marshal params: %w", err)
+	trigger.Params = params
+	if value, ok := params["TARGET_ENV"]; ok {
+		log.Printf("[run-params] project=%s phase=create TARGET_ENV=%q len=%d", projectID, value, len(value))
+	} else {
+		log.Printf("[run-params] project=%s phase=create TARGET_ENV=absent", projectID)
 	}
 
 	var created *Run
@@ -294,6 +297,9 @@ func (s *service) Create(ctx context.Context, projectID string, trigger Trigger)
 					trigger.ResolvedTargetServerIDs = servers
 				}
 			}
+		}
+		if tt == TriggerManual && trigger.ResolvedEnvironment != "" && strings.TrimSpace(params["TARGET_ENV"]) == "" {
+			params["TARGET_ENV"] = trigger.ResolvedEnvironment
 		}
 		prepared, err = s.executionAuthorizer.Prepare(ctx, projectID, trigger)
 		if err != nil {
@@ -338,6 +344,13 @@ func (s *service) Create(ctx context.Context, projectID string, trigger Trigger)
 					trigger.ResolvedTargetServerIDs = servers
 				}
 			}
+		}
+		if tt == TriggerManual && trigger.ResolvedEnvironment != "" && strings.TrimSpace(params["TARGET_ENV"]) == "" {
+			params["TARGET_ENV"] = trigger.ResolvedEnvironment
+		}
+		paramsJSON, err := json.Marshal(params)
+		if err != nil {
+			return fmt.Errorf("run: marshal params: %w", err)
 		}
 		targetIDs := trigger.ResolvedTargetServerIDs
 		if targetIDs == nil {

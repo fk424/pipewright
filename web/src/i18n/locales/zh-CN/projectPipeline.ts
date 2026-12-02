@@ -22,6 +22,7 @@ export default {
   breadcrumbAria: '面包屑导航',
   breadcrumbProjects: '项目',
   title: '流水线配置',
+  errActiveRuns: '项目仍有运行或资源清理未核验，暂不能保存配置。请在配置维护中确认并处理阻塞项后重试。',
 
   // ─── 标签页 ─────────────────────────────────────────────────────
   tabCanvas: '流水线编排',

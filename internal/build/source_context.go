@@ -94,29 +94,34 @@ func bindCheckoutSource(ctx context.Context, ref, repoURL string, resolved *Clon
 
 func appendSourceEnv(ctx context.Context, r *run.Run, vars []pipeline.BuildVar) []pipeline.BuildVar {
 	source, active := run.SourceFromContext(ctx)
-	if !active || source.CommitSHA == "" {
-		return vars
+	if active && source.CommitSHA != "" {
+		vars = append(vars,
+			pipeline.BuildVar{Key: "CI_COMMIT_SHA", Value: source.CommitSHA},
+			pipeline.BuildVar{Key: "CI_COMMIT_ID", Value: shortSHA(source.CommitSHA)},
+			pipeline.BuildVar{Key: "CI_COMMIT_REF_NAME", Value: source.RefName},
+		)
+		if source.MetadataReady && r != nil {
+			datetime, timestamp := "", ""
+			if !r.CreatedAt.IsZero() {
+				t := r.CreatedAt.UTC()
+				datetime = t.Format("2006-01-02 15:04:05")
+				timestamp = strconv.FormatInt(t.Unix(), 10)
+			}
+			vars = append(vars,
+				pipeline.BuildVar{Key: "PIPELINE_ID", Value: r.ID},
+				pipeline.BuildVar{Key: "DATETIME", Value: datetime},
+				pipeline.BuildVar{Key: "TIMESTAMP", Value: timestamp},
+				pipeline.BuildVar{Key: "CI_COMMIT_TITLE", Value: source.CommitTitle},
+				pipeline.BuildVar{Key: "CI_COMMIT_AUTHOR", Value: source.CommitAuthor},
+				pipeline.BuildVar{Key: "CI_COMMIT_SOURCE", Value: source.SourceURL},
+			)
+		}
 	}
-	vars = append(vars,
-		pipeline.BuildVar{Key: "CI_COMMIT_SHA", Value: source.CommitSHA},
-		pipeline.BuildVar{Key: "CI_COMMIT_ID", Value: shortSHA(source.CommitSHA)},
-		pipeline.BuildVar{Key: "CI_COMMIT_REF_NAME", Value: source.RefName},
-	)
-	if !source.MetadataReady || r == nil {
-		return vars
+	if r != nil {
+		vars = append(vars,
+			pipeline.BuildVar{Key: "PIPEWRIGHT_SELECTED_ENVIRONMENT", Value: r.Trigger.Params[run.SelectedEnvironmentParamKey]},
+			pipeline.BuildVar{Key: "PIPEWRIGHT_RESOLVED_ENVIRONMENT", Value: r.Trigger.ResolvedEnvironment},
+		)
 	}
-	datetime, timestamp := "", ""
-	if !r.CreatedAt.IsZero() {
-		t := r.CreatedAt.UTC()
-		datetime = t.Format("2006-01-02 15:04:05")
-		timestamp = strconv.FormatInt(t.Unix(), 10)
-	}
-	return append(vars,
-		pipeline.BuildVar{Key: "PIPELINE_ID", Value: r.ID},
-		pipeline.BuildVar{Key: "DATETIME", Value: datetime},
-		pipeline.BuildVar{Key: "TIMESTAMP", Value: timestamp},
-		pipeline.BuildVar{Key: "CI_COMMIT_TITLE", Value: source.CommitTitle},
-		pipeline.BuildVar{Key: "CI_COMMIT_AUTHOR", Value: source.CommitAuthor},
-		pipeline.BuildVar{Key: "CI_COMMIT_SOURCE", Value: source.SourceURL},
-	)
+	return vars
 }

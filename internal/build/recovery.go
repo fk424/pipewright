@@ -63,6 +63,32 @@ func (b *Builder) runRecoveryStage(ctx context.Context, r *run.Run, stage pipeli
 	if err != nil {
 		return err
 	}
+	if b.localContainerCLIUnavailable() && stageNeedsContainerCLI(stage) {
+		_ = rep.Log(ctx, streamStderr, localContainerCLIUnavailableMessage)
+		if err := finishControl(ctx, ex, init, run.StepFailed, "none", rep); err != nil {
+			return err
+		}
+		// Initialization failed before any business job started. Close all
+		// pending job/checkpoint nodes as skipped instead of reporting failure.
+		for _, n := range ex.Snapshot().Compiled.Nodes {
+			if n.ExecutionStageID != stage.ID || n.Key == init.Key {
+				continue
+			}
+			d := ex.Decision(n)
+			if d.Status != "pending" || (d.Action != "execute" && d.Action != "control") {
+				continue
+			}
+			if err := runretry.RecordUnstartedSkip(ctx, n, "dependency_skipped"); err != nil && !errors.Is(err, runretry.ErrCheckpoint) {
+				return err
+			}
+		}
+		for _, job := range stage.Jobs {
+			if n, ok := ex.Node(stage.ID, job.ID); ok && ex.Decision(n).Action == "execute" {
+				_ = rep.JobDone(context.WithoutCancel(ctx), job.ID, run.StepSkipped)
+			}
+		}
+		return ErrNoContainerCLI
+	}
 	proj, settings, err := b.resolve(ctx, r)
 	if err != nil {
 		_ = finishControl(ctx, ex, init, run.StepFailed, "none", rep)
@@ -313,6 +339,10 @@ func (b *Builder) runRecoveryStage(ctx context.Context, r *run.Run, stage pipeli
 		var outputs []pipeline.BuildVar
 		external := "none"
 		businessErr := func() error {
+			if b.localContainerCLIUnavailable() && jobNeedsContainerCLI(jb) {
+				_ = recorder.Log(ctx, streamStderr, localContainerCLIUnavailableMessage)
+				return ErrNoContainerCLI
+			}
 			if jb.Type == pipeline.KubernetesJobType {
 				return copyBuilder.runKubernetesJob(nodeCtx, r, jb, recorder)
 			}

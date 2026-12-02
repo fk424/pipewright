@@ -47,6 +47,12 @@ export function useRunRetry(runId: Ref<string>) {
   let controller: AbortController | undefined
   let refreshing = false
   let disposed = false
+  let retryReadDisabled = false
+
+  function permanentlyUnavailable(error: unknown): boolean {
+    if (!(error instanceof HttpError) || error.status !== 422) return false
+    return ['retry_invalid', 'retry_evidence_unavailable', 'retry_outcome_unknown'].includes(error.apiError?.code ?? '')
+  }
 
   function restore() {
     pending.value = null
@@ -63,7 +69,7 @@ export function useRunRetry(runId: Ref<string>) {
     pending.value = p
   }
   async function refresh() {
-    if (!scope.active() || refreshing || disposed) return
+    if (!scope.active() || refreshing || disposed || retryReadDisabled) return
     const gen = generation; const id = runId.value
     refreshing = true
     const result = await Promise.allSettled([
@@ -73,8 +79,12 @@ export function useRunRetry(runId: Ref<string>) {
     if (gen !== generation || disposed) return
     refreshing = false
     if (result[0].status === 'fulfilled') { context.value = result[0].value; contextError.value = '' }
-    else { contextError.value = errorCode(result[0].reason) }
+    else {
+      contextError.value = errorCode(result[0].reason)
+      if (permanentlyUnavailable(result[0].reason)) retryReadDisabled = true
+    }
     if (result[1].status === 'fulfilled' && result[1].value.page === historyPage.value) attempts.value = result[1].value
+    else if (result[1].status === 'rejected' && permanentlyUnavailable(result[1].reason)) retryReadDisabled = true
   }
   async function queryOriginal() {
     const p = pending.value
@@ -169,6 +179,7 @@ export function useRunRetry(runId: Ref<string>) {
   },undefined,undefined,e=>!!e.apiError&&e.apiError.code!=='csrf_invalid')
   watch(runId, () => {
     generation++; planGeneration++; controller?.abort(); controller = new AbortController()
+    retryReadDisabled = false
     context.value = null; attempts.value = null; plan.value = null; request.value = null
     error.value = ''; contextError.value = ''; selected.value = []; rebuild.value = []; reconcileReasons.value = []
     planLoading.value = false; submitting.value = false; querying.value = false; refreshing = false; reconciling.value = false; historyPage.value = 1
