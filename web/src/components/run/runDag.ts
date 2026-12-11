@@ -120,6 +120,33 @@ export interface DagEdge {
   to: string;
 }
 
+/** Group stages by longest dependency path so siblings occupy one visual layer. */
+export function dagLayers(stages: ReadonlyArray<RunStage>): RunStage[][] {
+  const byId = new Map(stages.map((stage) => [stage.id, stage]));
+  const depth = new Map<string, number>();
+  const visiting = new Set<string>();
+  function getDepth(id: string): number {
+    const cached = depth.get(id);
+    if (cached !== undefined) return cached;
+    if (visiting.has(id)) return 0;
+    visiting.add(id);
+    const stage = byId.get(id);
+    const value = stage
+      ? Math.max(0, ...stage.needs.filter((need) => byId.has(need)).map((need) => getDepth(need) + 1))
+      : 0;
+    visiting.delete(id);
+    depth.set(id, value);
+    return value;
+  }
+  for (const stage of stages) getDepth(stage.id);
+  const layers: RunStage[][] = [];
+  for (const stage of stages) {
+    const layer = layers[depth.get(stage.id) ?? 0] ?? (layers[depth.get(stage.id) ?? 0] = []);
+    layer.push(stage);
+  }
+  return layers.filter(Boolean);
+}
+
 // ─── Status derivation ───────────────────────────────────────────────────────
 
 /**
@@ -163,6 +190,7 @@ export function findStageForStep(
   if (step.stage) {
     const normStage = normalise(step.stage);
     for (const s of stages) {
+      if (s.id === step.stage) return s.id;
       if (normalise(s.name) === normStage) return s.id;
     }
   }
@@ -252,6 +280,10 @@ export function buildRunStages(
     }));
   }
 
+  // A stage graph with explicit edges is authoritative even if some steps
+  // could not be matched to a stage; do not manufacture a linear graph.
+  const hasExplicitNeeds = pipelineStages.some((stage) => (stage.needs?.length ?? 0) > 0);
+
   // Map stageId → steps bucket
   const buckets = new Map<string, RunStep[]>();
   const unmatched: RunStep[] = [];
@@ -267,11 +299,13 @@ export function buildRunStages(
     }
   }
 
-  // 只画「真有 job」的阶段:未配置 job 的空阶段(占位)不进拓扑图,避免冒充已执行
-  // (动态阶段语义,与后端 dagrun.executableStages 一致;存量 4 阶段 spec 也即时受益)。
-  // 被剔除阶段的 id 从 needs 中清理,避免悬挂依赖产生指向不存在节点的边。
+  // Keep stages that are present in the run even when the mutable pipeline
+  // response has no jobs (for example when the run used a repo snapshot).
+  // Dropping them here silently removes the fork/merge edges.
   const kept = new Set(
-    pipelineStages.filter((s) => (s.jobs?.length ?? 0) > 0).map((s) => s.id),
+    pipelineStages
+      .filter((s) => (s.jobs?.length ?? 0) > 0 || (buckets.get(s.id)?.length ?? 0) > 0)
+      .map((s) => s.id),
   );
   const result: RunStage[] = pipelineStages
     .filter((stage) => kept.has(stage.id))
@@ -294,7 +328,7 @@ export function buildRunStages(
     result.push({
       id: "_unmatched",
       name: t("run.otherSteps"),
-      needs: [],
+      needs: hasExplicitNeeds && result.length ? [result[result.length - 1].id] : [],
       steps: unmatched,
       status: deriveStageStatus(unmatched),
       gate: false,

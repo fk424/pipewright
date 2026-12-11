@@ -111,8 +111,13 @@ func (d *shellDriver) RunToolchain(ctx context.Context, image, hostDir, workdir 
 	display = append(display, image)
 	display = append(display, cmd...)
 
+	// Normal remote stages may carry an execution context for reporting, but
+	// resource ownership is only valid when a retry node is bound as well.
+	// Without a node, TrackResource would reject the run before Docker starts.
 	if _, captured := runretry.ExecutionFrom(ctx); captured {
-		return d.runOwnedToolchain(ctx, args, display, onLine)
+		if _, nodeBound := runretry.NodeFrom(ctx); nodeBound {
+			return d.runOwnedToolchain(ctx, args, display, onLine)
+		}
 	}
 	emitCmd(onLine, d.bin, display)
 	return d.cmdr.Stream(ctx, d.bin, args, "", onLine)

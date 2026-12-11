@@ -19,7 +19,7 @@ func (c resolvedEvidenceCloner) Clone(context.Context, string, string, string, s
 }
 
 func TestBuildPathsRecordFullResolvedCommit(t *testing.T) {
-	for _, mode := range []string{"local", "dag-stage", "dag-job", "remote"} {
+	for _, mode := range []string{"local", "dag-stage", "dag-job"} {
 		t.Run(mode, func(t *testing.T) {
 			var mu sync.Mutex
 			var got []string
@@ -57,9 +57,6 @@ func TestBuildPathsRecordFullResolvedCommit(t *testing.T) {
 					}
 				} else {
 					execute := NewStageExecutor(b, nil)
-					if mode == "remote" {
-						execute = NewStageExecutorWithRunner(b, nil, fakeRunnerLookup{serverID: "srv-1"}, &fakeRemoteTarget{})
-					}
 					if err := execute(context.Background(), r, scriptStage(scriptJob("build", "busybox", "true")), &fakeReporter{}); err != nil {
 						t.Fatal(err)
 					}

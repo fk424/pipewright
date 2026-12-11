@@ -246,9 +246,17 @@ func ResolveReferences(ctx context.Context, svc CustomNodeService, spec *pipelin
 			if err != nil {
 				return fmt.Errorf("custom node %q: %w", name, err)
 			}
-			merged := make(map[string]any, len(node.Config)+1)
+			// Keep the library node authoritative for commands. The repository YAML
+			// may explicitly override only the image for this custom node.
+			overrideImage, hasImageOverride := job.Config["image"]
+			merged := make(map[string]any, len(node.Config)+2)
 			for k, v := range node.Config {
 				merged[k] = v
+			}
+			if hasImageOverride {
+				if image, ok := overrideImage.(string); ok && strings.TrimSpace(image) != "" {
+					merged["image"] = image
+				}
 			}
 			merged["customNodeName"] = name
 			job.Config = merged

@@ -59,8 +59,10 @@ func finishControl(ctx context.Context, ex runretry.Execution, n runretry.NodeRe
 }
 
 func (b *Builder) runRecoveryStage(ctx context.Context, r *run.Run, stage pipeline.Stage, rep dagrun.StageReporter, reports TestReportSink, ex runretry.Execution) (stageErr error) {
+	_ = rep.Log(ctx, streamStdout, "· 检查点初始化开始")
 	init, err := beginControl(ctx, ex, stage.ID, "init")
 	if err != nil {
+		_ = rep.Log(context.WithoutCancel(ctx), streamStderr, "检查点初始化失败: "+err.Error())
 		return err
 	}
 	if b.localContainerCLIUnavailable() && stageNeedsContainerCLI(stage) {
@@ -91,12 +93,15 @@ func (b *Builder) runRecoveryStage(ctx context.Context, r *run.Run, stage pipeli
 	}
 	proj, settings, err := b.resolve(ctx, r)
 	if err != nil {
+		_ = rep.Log(context.WithoutCancel(ctx), streamStderr, "检查点项目/环境配置加载失败: "+err.Error())
 		_ = finishControl(ctx, ex, init, run.StepFailed, "none", rep)
 		return err
 	}
 	if err = finishControl(ctx, ex, init, run.StepSuccess, "none", rep); err != nil {
+		_ = rep.Log(context.WithoutCancel(ctx), streamStderr, "检查点初始化结果保存失败: "+err.Error())
 		return err
 	}
+	_ = rep.Log(ctx, streamStdout, "· 检查点初始化完成")
 	images := &stageImageArtifacts{}
 	rep = &imageStageReporter{StageReporter: rep, images: images, stage: stage}
 	// A single image producer may be consumed by a directly dependent push
@@ -275,6 +280,7 @@ func (b *Builder) runRecoveryStage(ctx context.Context, r *run.Run, stage pipeli
 	var sharedMu sync.Mutex
 	result := graph.Schedule(ctx, func(ctx context.Context, id string) error {
 		if err := tenancy.VerifyExecution(ctx); err != nil {
+			_ = rep.JobReporter(id).Log(context.WithoutCancel(ctx), streamStderr, "节点执行权限校验失败: "+err.Error())
 			return err
 		}
 		if rebuild {
@@ -284,16 +290,19 @@ func (b *Builder) runRecoveryStage(ctx context.Context, r *run.Run, stage pipeli
 		jb := byID[id]
 		n, _ := ex.Node(stage.ID, id)
 		if e := ex.Begin(ctx, n); e != nil {
+			_ = rep.JobReporter(id).Log(context.WithoutCancel(ctx), streamStderr, "节点检查点开始失败: "+e.Error())
 			return e
 		}
 		_ = rep.JobRunning(ctx, id)
 		failPreparation := func(e error) error {
+			_ = rep.JobReporter(id).Log(context.WithoutCancel(ctx), streamStderr, "节点输入校验失败，尚未派发部署: "+e.Error())
 			_ = checkpointWarning(context.WithoutCancel(ctx), rep, ex.Finish(context.WithoutCancel(ctx), n, runretry.Outcome{Status: run.StepFailed, ExecutionMode: "real", ExternalOutcome: "none", ReasonCode: "input_unavailable", DeploymentNotDispatched: isDeployJob(jb.Type)}))
 			_ = rep.JobDone(context.WithoutCancel(ctx), id, run.StepFailed)
 			return e
 		}
 		in, e := ex.Inputs(ctx, n)
 		if e != nil && (runretry.IsRecovery(ex) || cfgString(jb.Config, "artifactSource") != "" || jb.Config["__matrixArtifactSourceAmbiguous"] == true) {
+			_ = rep.JobReporter(id).Log(ctx, streamStderr, "检查点上游输入读取失败: "+e.Error())
 			return failPreparation(e)
 		}
 		if e != nil {
@@ -304,6 +313,7 @@ func (b *Builder) runRecoveryStage(ctx context.Context, r *run.Run, stage pipeli
 				mask.RegisterContextSecret(ctx, value)
 			}
 			if e = b.validateRecoveryImages(ctx, in.Images); e != nil {
+				_ = rep.JobReporter(id).Log(ctx, streamStderr, "检查点镜像身份校验失败: "+e.Error())
 				return failPreparation(e)
 			}
 			b.hydrateRecoveryImages(images, in.Images)
@@ -373,7 +383,11 @@ func (b *Builder) runRecoveryStage(ctx context.Context, r *run.Run, stage pipeli
 				return nil
 			case jb.Type == "git_source":
 				if _, enabled := run.SourceFromContext(nodeCtx); enabled {
-					return copyBuilder.resolveRunSource(nodeCtx, r)
+					source, _ := run.SourceFromContext(nodeCtx)
+					if source.CommitSHA == "" {
+						return run.ErrSourceUnavailable
+					}
+					return nil
 				}
 				ws, _, cleanup, e := copyBuilder.cloneJobWorkspace(nodeCtx, r, proj, recorder)
 				_ = ws
@@ -518,6 +532,17 @@ func (r *recoveryReporter) EmitArtifact(ctx context.Context, a run.Artifact) err
 		if err != nil {
 			r.invalid = true
 		} else {
+			if a.Metadata["pushed"] == true {
+				repository := metadataString(a, "digestRepository")
+				manifest := metadataString(a, "digest")
+				if repository == "" || imageReferenceRepository(a.Reference) != repository || !imageManifestDigest.MatchString(manifest) {
+					r.invalid = true
+				} else {
+					// Docker may report digests for other tags on this daemon;
+					// the push receipt identifies this registry repository's manifest.
+					identity.Digest = manifest
+				}
+			}
 			identity.ArtifactID = a.ID
 			identity.Name = a.Name
 			identity.Metadata = a.Metadata

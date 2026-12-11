@@ -8,6 +8,8 @@ import { computed } from 'vue'
 import { useI18n } from 'vue-i18n'
 import type { RunStep, StepStatus } from '../../api/runs'
 import type { RetryContext } from '../../api/runRetry'
+import type { PipelineStage } from '../../api/pipeline'
+import { buildRunStages, dagLayers, type RunStage } from './runDag'
 import {useSessionStore} from '../../stores/session'
 import {usePermission} from '../../composables/usePermission'
 import {useIdentityRequestScope} from '../../composables/useAuthorizedRequestScope'
@@ -21,6 +23,7 @@ const props = defineProps<{
   /** 当前选中的步骤序号(用于高亮 + 过滤日志);null = 全部。 */
   selected?: number | null
   recovery?: RetryContext | null
+  pipelineStages?: PipelineStage[]
 }>()
 
 const emit = defineEmits<{ select: [ordinal: number | null]; retry: [nodeKeys: string[]] }>()
@@ -74,6 +77,11 @@ const groups = computed<StageGroup[]>(() => {
   return out
 })
 
+const stageLayers = computed<RunStage[][]>(() => {
+  if (!props.pipelineStages?.length) return []
+  return dagLayers(buildRunStages(props.steps, props.pipelineStages))
+})
+
 function formatDuration(ms: number | null): string {
   if (ms === null) return '—'
   const s = Math.floor(ms / 1000)
@@ -100,7 +108,24 @@ function formatDuration(ms: number | null): string {
         </button>
       </li>
 
-      <template v-for="g in groups" :key="g.stage || '_'">
+      <template v-if="stageLayers.length" v-for="(layer, layerIndex) in stageLayers" :key="`layer-${layerIndex}`">
+        <li class="step-layer" :class="{ 'step-layer--parallel': layer.length > 1, 'step-layer--single': layer.length === 1 }">
+          <div class="step-layer-group">
+          <div v-for="stage in layer" :key="stage.id" class="step-stage-column">
+            <div class="stage-head" :class="`stage-head--${stage.status}`">
+              <span class="stage-dot" :aria-label="stage.status" />
+              <span class="stage-head-name">{{ stage.name }}</span>
+              <span class="stage-head-count">{{ t('run.nodeCount', { n: stage.steps.length }) }}</span>
+            </div>
+            <button v-for="(step, ordinal) in stage.steps" :key="step.id" type="button" class="step-row step-row--nested" :class="[`step-row--${step.status}`, { 'step-row--selected': selected === props.steps.indexOf(step) }]" @click="emit('select', props.steps.indexOf(step))">
+              <div class="step-icon" :aria-label="step.status"><span class="all-dot" aria-hidden="true" /></div>
+              <div class="step-info"><span class="step-name" :title="step.name">{{ step.name }}</span></div>
+            </button>
+          </div>
+          </div>
+        </li>
+      </template>
+      <template v-else v-for="g in groups" :key="g.stage || '_'">
         <!-- 阶段分组标题(节点级):阶段名 + 聚合状态点;无阶段名(旧数据)则不显示标题 -->
         <li v-if="grouped && g.stage" class="stage-head" :class="`stage-head--${g.status}`">
           <span class="stage-dot" :aria-label="g.status" />
@@ -185,6 +210,46 @@ function formatDuration(ms: number | null): string {
 }
 
 .steps li { list-style: none; }
+
+/* Each row is a dependency layer; sibling stages form columns inside it. */
+.step-layer {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 8px 0;
+  padding: 10px;
+  border: 1px solid var(--color-border-strong);
+  background: var(--color-card);
+  border-radius: var(--rounded-md);
+  box-shadow: var(--shadow);
+  width: 100%;
+  box-sizing: border-box;
+}
+.step-layer-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+.step-layer--single {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.step-layer--single .step-layer-group {
+  gap: 0;
+}
+.step-stage-column {
+  min-width: 0;
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid var(--color-border);
+  border-radius: var(--rounded-md);
+  padding: 2px 4px 5px;
+  background: var(--color-inset);
+}
 
 /* 阶段分组标题(节点级):小标签 + 聚合状态点;节点行在其下缩进。 */
 .stage-head {

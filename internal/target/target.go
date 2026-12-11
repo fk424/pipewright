@@ -99,6 +99,18 @@ type ExecResult struct {
 	ExitCode int
 }
 
+// ExitStream is a live SSH output stream that also exposes the remote command
+// result after EOF. It avoids the old ExecStream limitation where exit status
+// was unavailable.
+type ExitStream interface {
+	io.ReadCloser
+	Wait() (int, error)
+}
+
+type ExitStreamingExecer interface {
+	ExecStreamWithExit(context.Context, string, []string) (ExitStream, error)
+}
+
 // TestResult 是测试连接的结果(冻结契约)。Output 为探测命令的截断输出。
 type TestResult struct {
 	OK        bool
@@ -637,6 +649,19 @@ func (s *service) ExecStream(ctx context.Context, serverID string, cmd []string)
 		return nil, runErr
 	}
 	return s.guardStream(ctx, approved, rc)
+}
+
+func (s *service) ExecStreamWithExit(ctx context.Context, serverID string, cmd []string) (ExitStream, error) {
+	stream, err := s.ExecStream(ctx, serverID, cmd)
+	if err != nil {
+		return nil, err
+	}
+	exit, ok := stream.(ExitStream)
+	if !ok {
+		_ = stream.Close()
+		return nil, errors.New("target: streaming exit status unavailable")
+	}
+	return exit, nil
 }
 
 // ExecInteractive 取凭据明文装配 SSH 配置并开 PTY 跑 array 命令(供容器交互终端,Story 6.4)。

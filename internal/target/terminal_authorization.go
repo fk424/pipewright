@@ -2,12 +2,14 @@ package target
 
 import (
 	"context"
-	"github.com/huangchengsir/pipewright/internal/tenancy"
-	"github.com/huangchengsir/pipewright/internal/vault"
+	"errors"
 	"io"
 	"regexp"
 	"sync"
 	"time"
+
+	"github.com/huangchengsir/pipewright/internal/tenancy"
+	"github.com/huangchengsir/pipewright/internal/vault"
 )
 
 type containerTerminalKey struct{}
@@ -170,6 +172,16 @@ type authorizedStream struct {
 	check    func(context.Context) error
 	once     sync.Once
 	closeErr error
+}
+
+func (s *authorizedStream) Wait() (int, error) {
+	if err := s.validate(); err != nil {
+		return -1, err
+	}
+	if w, ok := s.ReadCloser.(interface{ Wait() (int, error) }); ok {
+		return w.Wait()
+	}
+	return -1, errors.New("target: streaming exit status unavailable")
 }
 
 func (s *authorizedStream) validate() error {

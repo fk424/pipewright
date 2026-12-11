@@ -36,6 +36,12 @@ type StepSink interface {
 	EmitArtifact(ctx context.Context, a Artifact) error
 }
 
+// StageGraphSink is optional for legacy/custom sinks. The database sink uses it
+// to freeze the topology before any stage starts.
+type StageGraphSink interface {
+	SetStageGraph(context.Context, []StageGraph) error
+}
+
 // Runner 抽象「执行一次运行」的能力(可插拔)。本期为桩;真实构建/部署=3-3/4-x 换实现。
 // Run 须响应 ctx 取消(取消传播);返回 error 表示运行失败(worker 据此转 failed)。
 type Runner interface {

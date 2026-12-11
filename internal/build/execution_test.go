@@ -90,16 +90,17 @@ func TestRemoteExecutionEvidence(t *testing.T) {
 		name, want string
 		stage      pipeline.Stage
 		local      bool
+		fail       bool
 	}{
 		{name: "empty", want: run.ExecutionPending, stage: scriptStage()},
 		{name: "source", want: run.ExecutionPending, stage: scriptStage(pipeline.Job{Type: "git_source"})},
-		{name: "unknown", want: run.ExecutionStub, stage: scriptStage(pipeline.Job{Type: "build_image"})},
+		{name: "image", want: run.ExecutionReal, stage: scriptStage(pipeline.Job{Type: "build_image"})},
+		{name: "push_without_image", want: run.ExecutionPending, stage: scriptStage(pipeline.Job{Type: "push_image"}), fail: true},
+		{name: "unknown", want: run.ExecutionPending, stage: scriptStage(pipeline.Job{Type: "future_task"}), fail: true},
 		{name: "script", want: run.ExecutionReal, stage: scriptStage(scriptJob("script", "alpine", "true"))},
-		{name: "mixed_omission", want: run.ExecutionMixed, stage: scriptStage(scriptJob("script", "alpine", "true"), pipeline.Job{Type: "deploy_ssh"})},
-		{name: "source_and_push_markers", want: run.ExecutionReal, stage: scriptStage(scriptJob("script", "alpine", "true"), pipeline.Job{Type: "git_source"}, pipeline.Job{Type: "push_image"})},
+		{name: "mixed_missing_deployer", want: run.ExecutionMixed, stage: scriptStage(scriptJob("script", "alpine", "true"), pipeline.Job{Type: "deploy_ssh"})},
 		{name: "post_omitted", want: run.ExecutionMixed, stage: postStage("alpine", postSet)},
 		{name: "post_condition_skipped", want: run.ExecutionReal, stage: postStage("alpine", []pipeline.PostStep{{Condition: pipeline.PostOnFailure, Image: "alpine", Commands: []string{"true"}}})},
-		{name: "post_only_omitted", want: run.ExecutionStub, stage: pipeline.Stage{ID: "post", Post: []pipeline.PostStep{{Condition: pipeline.PostAlways, Image: "alpine", Commands: []string{"true"}}}}},
 		{name: "report_omitted", want: run.ExecutionMixed, stage: scriptStage(pipeline.Job{Type: "script", Config: map[string]any{"image": "alpine", "commands": "true", "testReport": "junit", "reportPath": "junit.xml", "gateMaxFailures": "0"}})},
 		{name: "services_omitted", want: run.ExecutionMixed, stage: pipeline.Stage{ID: "services", Jobs: []pipeline.Job{scriptJob("script", "alpine", "true")}, Services: []pipeline.ServiceSpec{{Name: "db", Image: "redis"}}}},
 		{name: "fallback_local", want: run.ExecutionReal, stage: scriptStage(scriptJob("script", "alpine", "true")), local: true},
@@ -111,8 +112,13 @@ func TestRemoteExecutionEvidence(t *testing.T) {
 				lookup.serverID = ""
 			}
 			rep := &evidenceReporter{}
-			if err := NewStageExecutorWithRunner(b, nil, lookup, &fakeRemoteTarget{})(context.Background(), &run.Run{ID: "r", ProjectID: "p1"}, tc.stage, rep); err != nil {
-				t.Fatal(err)
+			ctx := context.Background()
+			if tc.name == "source" {
+				ctx = run.WithSourceContext(ctx, run.SourceContext{})
+			}
+			err := NewStageExecutorWithRunner(b, nil, lookup, &fakeRemoteTarget{})(ctx, &run.Run{ID: "r", ProjectID: "p1"}, tc.stage, rep)
+			if (err != nil) != tc.fail {
+				t.Fatalf("error = %v, expected failure %v", err, tc.fail)
 			}
 			if got := rep.Mode(); got != tc.want {
 				t.Fatalf("mode = %s, want %s", got, tc.want)

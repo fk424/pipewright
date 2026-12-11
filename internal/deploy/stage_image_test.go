@@ -2,10 +2,34 @@ package deploy
 
 import (
 	"context"
+	"errors"
+	"strings"
 	"testing"
 
 	"github.com/huangchengsir/pipewright/internal/run"
 )
+
+func TestStageDeployLogsArtifactSelectionBeforeSSH(t *testing.T) {
+	db := testDB(t)
+	rsvc := run.New(db)
+	tgt := &stubTarget{}
+	srv := seedServer(t, tgt, "web-1")
+	runID, _ := seedSuccessRunWithArtifact(t, db, rsvc, run.ArtifactImage, "registry/shop:1.0")
+	var lines []string
+	ctx := WithCmdLog(context.Background(), func(_ string, text string) { lines = append(lines, text) })
+	cfg := map[string]string{"artifactType": "image", "artifactSource": `{"stageId":"push","jobId":"publish","declarationIndex":0}`}
+	_, err := New(tgt, rsvc).DeployForStage(ctx, runID, []string{srv.ID}, cfg, "rolling")
+	if !errors.Is(err, ErrArtifactNotFound) {
+		t.Fatalf("expected missing selected artifact, got %v", err)
+	}
+	logs := strings.Join(lines, "\n")
+	if !strings.Contains(logs, "查询本次运行产物完成: 共1件") || !strings.Contains(logs, "部署产物选择失败") {
+		t.Fatalf("missing pre-SSH diagnostics: %s", logs)
+	}
+	if len(tgt.calls) != 0 {
+		t.Fatalf("selection failure must not execute target commands: %v", tgt.calls)
+	}
+}
 
 // stage_image_test.go 覆盖「流水线部署节点」(DeployForStage)对 **镜像产物** 的部署编排:
 //   - 仅镜像产物时,DeployForStage 选中镜像并 docker pull → rm → run(不再 ErrArtifactNotFound)。

@@ -147,6 +147,13 @@ type Step struct {
 	FinishedAt *time.Time
 }
 
+// StageGraph is the immutable stage topology used by one run.
+type StageGraph struct {
+	ID    string
+	Name  string
+	Needs []string
+}
+
 // StepDecl 是 Plan 声明一个步骤(节点)的入参:节点名 + 所属阶段名。
 type StepDecl struct {
 	Name  string
@@ -178,6 +185,7 @@ type Run struct {
 	ResolvedCommitSHA      string
 	ResolvedCommitConflict bool
 	Steps                  []Step
+	StageGraph             []StageGraph
 	CreatedAt              time.Time
 	StartedAt              *time.Time
 	FinishedAt             *time.Time
@@ -198,7 +206,7 @@ type Run struct {
 // SpecSource 记录「本次运行的流水线 spec 来自哪里」(配置来源可见性)。
 //   - Source="repo":由仓库根 `.pipewright.yml` 驱动;Ref=取用分支/ref、File=文件名。
 //   - Source="stored":由库内(网页编辑)配置驱动;Fallback 非空表示「本想用仓库但回退了」,
-//     其值为回退原因(disabled|no_file|invalid_yaml|degraded|empty|lookup_failed)。
+//     其值为回退原因(disabled|no_file|invalid_yaml: detail|degraded|empty|lookup_failed)。
 //   - Source="":未记录(老运行 / 桩 runner 未上报),前端按未知处理(不展示徽标)。
 type SpecSource struct {
 	HistoryVersionID string

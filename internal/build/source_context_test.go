@@ -114,8 +114,17 @@ func TestSourceContextRemoteRunner(t *testing.T) {
 	if err := exec(ctx, r, sourceStage(), &fakeReporter{}); err != nil {
 		t.Fatal(err)
 	}
-	if len(target.cmds) != 0 {
-		t.Fatal("source checkout should be on controller")
+	if len(cl.commits) != 0 {
+		t.Fatal("remote source checkout must not use the controller cloner")
+	}
+	hostCheckout := false
+	for _, cmd := range target.cmds {
+		if len(cmd) > 2 && cmd[0] == "sh" && cmd[1] == "-c" && strings.Contains(cmd[2], "git -C") {
+			hostCheckout = true
+		}
+	}
+	if !hostCheckout {
+		t.Fatalf("default remote source checkout should use runner host git: %v", target.cmds)
 	}
 	if err := exec(ctx, r, scriptStage(scriptJob("remote-job", "alpine", "true")), &fakeReporter{}); err != nil {
 		t.Fatal(err)
@@ -130,8 +139,8 @@ func TestSourceContextRemoteRunner(t *testing.T) {
 			}
 		}
 	}
-	if !found || len(cl.commits) != 2 || cl.commits[1] != checkoutTestSHA {
-		t.Fatalf("remote docker=%v commits=%v", found, cl.commits)
+	if !found {
+		t.Fatalf("remote docker=%v cmds=%v", found, target.cmds)
 	}
 }
 

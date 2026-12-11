@@ -3,6 +3,7 @@ package run
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	log "github.com/huangchengsir/pipewright/internal/logging"
@@ -381,7 +382,7 @@ func (p *WorkerPool) execute(runID string) {
 	readers := p.svc.newActivityReaders(runID)
 	defer readers.done()
 	// 每 run 独立可取消上下文(派生自池 ctx),注册取消句柄供 Service.Cancel 传播。
-	runCtx, cancel := context.WithCancel(p.ctx)
+	runCtx, cancel := context.WithCancel(WithCleanupRegistry(p.ctx))
 	p.svc.mu.Lock()
 	p.svc.cancels[runID] = cancel
 	p.svc.mu.Unlock()
@@ -391,6 +392,7 @@ func (p *WorkerPool) execute(runID string) {
 		delete(p.svc.cancels, runID)
 		p.svc.mu.Unlock()
 	}()
+	defer runCleanup(runCtx)
 
 	sink := &dbStepSink{svc: p.svc, runID: runID, masker: p.logMasker}
 	runnerEntered := false
@@ -796,6 +798,18 @@ func (d *dbStepSink) SetSpecSource(_ context.Context, src SpecSource) error {
 		src.Source, src.Ref, src.File, src.Fallback, src.HistoryVersionID, d.runID)
 	if err != nil {
 		return fmt.Errorf("run: set spec source: %w", err)
+	}
+	return nil
+}
+
+func (d *dbStepSink) SetStageGraph(_ context.Context, graph []StageGraph) error {
+	b, err := json.Marshal(graph)
+	if err != nil {
+		return fmt.Errorf("run: marshal stage graph: %w", err)
+	}
+	_, err = d.svc.db.ExecContext(context.Background(), `UPDATE pipeline_runs SET stage_graph_json=? WHERE id=?`, string(b), d.runID)
+	if err != nil {
+		return fmt.Errorf("run: set stage graph: %w", err)
 	}
 	return nil
 }

@@ -44,18 +44,29 @@ func newSSHCred(t *testing.T, v vault.Vault, secret string) string {
 
 // capturingDialer 记录收到的 addr/cfg/cmd,并返回可编程结果/错误。
 type capturingDialer struct {
-	gotAddr   string
-	gotCfg    SSHConfig
-	gotCmd    []string
-	res       *ExecResult
-	err       error
-	gotStdin  []byte // RunWithStdin 捕获的上传字节
-	streamOut string // RunStream 返回的流内容
-	streamErr error  // RunStream 返回的错误
+	gotAddr       string
+	gotCfg        SSHConfig
+	gotCmd        []string
+	res           *ExecResult
+	err           error
+	gotStdin      []byte // RunWithStdin 捕获的上传字节
+	streamOut     string // RunStream 返回的流内容
+	streamErr     error  // RunStream 返回的错误
+	streamCode    int
+	streamWaitErr error
 
 	interactive    *fakeSession // RunInteractive 返回的会话(nil 时按 streamOut 造一个)
 	interactiveErr error        // RunInteractive 返回的错误
 }
+
+type exitStreamReadCloser struct {
+	io.Reader
+	code int
+	err  error
+}
+
+func (s *exitStreamReadCloser) Close() error       { return nil }
+func (s *exitStreamReadCloser) Wait() (int, error) { return s.code, s.err }
 
 func (d *capturingDialer) Run(_ context.Context, addr string, cfg SSHConfig, cmd []string) (*ExecResult, error) {
 	d.gotAddr = addr
@@ -71,7 +82,7 @@ func (d *capturingDialer) RunStream(_ context.Context, addr string, cfg SSHConfi
 	if d.streamErr != nil {
 		return nil, d.streamErr
 	}
-	return io.NopCloser(strings.NewReader(d.streamOut)), nil
+	return &exitStreamReadCloser{Reader: strings.NewReader(d.streamOut), code: d.streamCode, err: d.streamWaitErr}, nil
 }
 
 func (d *capturingDialer) RunWithStdin(_ context.Context, addr string, cfg SSHConfig, cmd []string, stdin io.Reader) (*ExecResult, error) {
@@ -423,6 +434,37 @@ func TestExecStream(t *testing.T) {
 	}
 	if dialer.gotCfg.PrivateKey == "" {
 		t.Fatalf("PEM 凭据应走私钥认证")
+	}
+}
+
+func TestExecStreamWithExitReturnsLiveOutputAndFinalStatus(t *testing.T) {
+	db := testDB(t)
+	v := vault.New(db, testMasterKey())
+	credID := newSSHCred(t, v, "-----BEGIN OPENSSH PRIVATE KEY-----\nfake\n-----END OPENSSH PRIVATE KEY-----")
+	dialer := &capturingDialer{streamOut: "first\nsecond\n", streamCode: 23}
+	svc := New(db, v, dialer)
+	srv, err := svc.Create(context.Background(), CreateInput{Name: "n", Host: "h", User: "u", CredentialID: credID})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	streamSvc, ok := svc.(ExitStreamingExecer)
+	if !ok {
+		t.Fatal("target service must expose exit-aware stream")
+	}
+	rc, err := streamSvc.ExecStreamWithExit(context.Background(), srv.ID, []string{"docker", "run"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := io.ReadAll(rc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, waitErr := rc.Wait()
+	codeAgain, waitErrAgain := rc.Wait()
+	_ = rc.Close()
+	if string(got) != "first\nsecond\n" || code != 23 || waitErr != nil || codeAgain != code || waitErrAgain != waitErr {
+		t.Fatalf("stream output/status = %q/%d/%v, repeat=%d/%v", got, code, waitErr, codeAgain, waitErrAgain)
 	}
 }
 

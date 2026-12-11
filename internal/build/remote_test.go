@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/huangchengsir/pipewright/internal/pipeline"
 	"github.com/huangchengsir/pipewright/internal/target"
@@ -17,6 +18,40 @@ type fakeRemoteExecer struct {
 	gotCmds     [][]string
 	result      *target.ExecResult
 	err         error
+}
+
+type fakeExitStream struct {
+	io.ReadCloser
+	code int
+	err  error
+}
+
+type blockingExitStream struct {
+	*io.PipeReader
+	writer *io.PipeWriter
+	code   int
+}
+
+func newBlockingExitStream() *blockingExitStream {
+	r, w := io.Pipe()
+	return &blockingExitStream{PipeReader: r, writer: w, code: 9}
+}
+
+func (s *blockingExitStream) Wait() (int, error) { return s.code, nil }
+func (s *blockingExitStream) finish() {
+	_, _ = s.writer.Write([]byte("live-before-exit\n"))
+	_ = s.writer.Close()
+}
+
+func (s *fakeExitStream) Wait() (int, error) { return s.code, s.err }
+
+type exitStreamRemoteExecer struct {
+	fakeRemoteExecer
+	stream *fakeExitStream
+}
+
+func (f *exitStreamRemoteExecer) ExecStreamWithExit(context.Context, string, []string) (target.ExitStream, error) {
+	return f.stream, nil
 }
 
 type stdinRemoteExecer struct {
@@ -145,6 +180,58 @@ func TestSSHCommanderStreamReturnsRemoteExitCode(t *testing.T) {
 	}
 	if code != 2 {
 		t.Fatalf("远程非零退出应原样取回,code = %d want 2", code)
+	}
+}
+
+func TestSSHCommanderLiveStreamReturnsExitCode(t *testing.T) {
+	stream := &fakeExitStream{ReadCloser: io.NopCloser(strings.NewReader("first\nsecond\n")), code: 17}
+	f := &exitStreamRemoteExecer{stream: stream}
+	c := NewRemoteCommander(f, "srv-live")
+	var lines []string
+	code, err := c.Stream(context.Background(), "docker", []string{"run"}, "", func(stream, line string) {
+		if stream != "stdout" {
+			t.Fatalf("stream=%q, want stdout", stream)
+		}
+		lines = append(lines, line)
+	})
+	if err != nil {
+		t.Fatalf("live stream err: %v", err)
+	}
+	if code != 17 {
+		t.Fatalf("live stream exit code=%d, want 17", code)
+	}
+	if strings.Join(lines, ",") != "first,second" {
+		t.Fatalf("live lines=%v", lines)
+	}
+}
+
+func TestSSHCommanderLiveOutputArrivesBeforeExit(t *testing.T) {
+	stream := newBlockingExitStream()
+	f := &exitStreamRemoteExecer{stream: &fakeExitStream{ReadCloser: stream, code: 9}}
+	gotLine := make(chan string, 1)
+	done := make(chan struct{})
+	go func() {
+		code, err := NewRemoteCommander(f, "srv-live").Stream(context.Background(), "docker", []string{"run"}, "", func(_, line string) {
+			gotLine <- line
+		})
+		if err != nil || code != 9 {
+			t.Errorf("stream result code=%d err=%v", code, err)
+		}
+		close(done)
+	}()
+	stream.finish()
+	select {
+	case line := <-gotLine:
+		if line != "live-before-exit" {
+			t.Fatalf("line=%q", line)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("live output was not delivered before stream completion")
+	}
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("stream did not return after EOF")
 	}
 }
 

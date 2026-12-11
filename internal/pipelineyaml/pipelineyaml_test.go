@@ -226,6 +226,60 @@ func TestParseUnknownField(t *testing.T) {
 	}
 }
 
+func TestParseCustomNodeRejectsRepositoryCommands(t *testing.T) {
+	doc := `stages:
+  - id: src
+    name: Source
+    kind: source
+    jobs: [{id: source, name: source, type: git_source}]
+  - id: custom
+    name: Custom
+    kind: build
+    needs: [src]
+    jobs:
+      - id: custom-job
+        name: Custom job
+        type: custom
+        config:
+          customNodeName: cns
+        script:
+          image: alpine:3.20
+          commands: [echo forbidden]
+`
+	_, err := Parse([]byte(doc))
+	if err == nil || !strings.Contains(err.Error(), "custom 任务的 commands") {
+		t.Fatalf("custom commands 应返回明确校验错误, got %v", err)
+	}
+}
+
+func TestParseCustomNodeAllowsImageOverrideWithoutCommands(t *testing.T) {
+	doc := `stages:
+  - id: src
+    name: Source
+    kind: source
+    jobs: [{id: source, name: source, type: git_source}]
+  - id: custom
+    name: Custom
+    kind: build
+    needs: [src]
+    jobs:
+      - id: custom-job
+        name: Custom job
+        type: custom
+        config:
+          customNodeName: cns
+        script:
+          image: alpine:3.20
+`
+	cfg, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("custom 任务只覆盖 image 时应通过校验: %v", err)
+	}
+	if got := cfg.Spec.Stages[1].Jobs[0].Config["image"]; got != "alpine:3.20" {
+		t.Fatalf("image override lost: %#v", got)
+	}
+}
+
 func TestParseBadKind(t *testing.T) {
 	doc := `stages:
   - name: src

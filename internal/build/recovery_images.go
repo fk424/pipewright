@@ -77,7 +77,18 @@ func (b *Builder) ValidateCheckpointImage(ctx context.Context, want runretry.Ima
 }
 func (b *Builder) validateRecoveryImages(ctx context.Context, images map[string]runretry.ImageRef) error {
 	for _, key := range runretry.SortedKeys(images) {
-		if err := b.ValidateCheckpointImage(ctx, images[key]); err != nil {
+		image := images[key]
+		if image.Metadata["pushed"] == true {
+			// A published image is consumed by its immutable registry manifest,
+			// not by the Runner's local Docker daemon (or the controller's).
+			repository, _ := image.Metadata["digestRepository"].(string)
+			digest, _ := image.Metadata["digest"].(string)
+			if repository == "" || imageReferenceRepository(image.Ref) != repository || !imageManifestDigest.MatchString(digest) || image.Digest != digest {
+				return runretry.ErrUnavailable
+			}
+			continue
+		}
+		if err := b.ValidateCheckpointImage(ctx, image); err != nil {
 			return err
 		}
 	}

@@ -26,6 +26,7 @@ import {
 import { useI18n } from "vue-i18n";
 import { localizeName } from "../../lib/pipelineLabels";
 import type { RunStep, StepStatus } from "../../api/runs";
+import type { PipelineStage } from "../../api/pipeline";
 import type { RetryContext, RetryPlannedNode } from "../../api/runRetry";
 import { retryNodeLabel } from "../../api/runRetry";
 import {useSessionStore} from '../../stores/session'
@@ -36,6 +37,7 @@ import {
   buildRunStages,
   buildFrozenRunStages,
   buildDagEdges,
+  dagLayers,
   topoSort,
   type RunStage,
 } from "./runDag";
@@ -50,6 +52,7 @@ const props = defineProps<{
   projectId: string;
   /** Steps from the live run (reactive — updates via SSE). */
   steps: RunStep[];
+  pipelineStages?: PipelineStage[];
   /** Run status string (for edge color cues). */
   runStatus: string;
   recovery?: RetryContext | null;
@@ -75,17 +78,23 @@ const specError = computed(() => !props.recovery);
 
 const dagStages = computed<RunStage[]>(() => {
   if (specLoading.value) return [];
+  // A normal run's persisted steps are authoritative for status and logs.
+  // Recovery decisions describe a retry plan and may be pending after a reload.
+  if (props.pipelineStages?.length) {
+    return topoSort(buildRunStages(props.steps, props.pipelineStages, props.runStatus));
+  }
   if (props.recovery) return buildFrozenRunStages(props.recovery, props.steps);
   return topoSort(buildRunStages(props.steps, [], props.runStatus));
 });
 
 const dagEdges = computed(() =>
-  props.recovery
+  props.recovery && !props.pipelineStages?.length
     ? dagStages.value.flatMap((s) =>
         s.needs.map((from) => ({ from, to: s.id })),
       )
     : buildDagEdges(dagStages.value),
 );
+const dagLayersForView = computed(() => dagLayers(dagStages.value));
 function recoveryNode(key: string): RetryPlannedNode | undefined {
   return props.recovery?.nodes.find((n) => n.node.key === key);
 }
@@ -95,6 +104,9 @@ function quietSystem(step: RunStep) {
   return !!n?.node.controlKey && n.decision.status === "success";
 }
 function logKeys(stage: RunStage) {
+  if (!props.recovery || props.pipelineStages?.length) {
+    return stage.steps.map((step) => step.id);
+  }
   return stage.steps
     .filter((step) => {
       const n = recoveryNode(step.id);
@@ -188,8 +200,9 @@ function measureEdges(): void {
     flow.querySelectorAll<HTMLElement>(".dag-stage-card"),
   );
   const byId = new Map<string, HTMLElement>();
-  dagStages.value.forEach((s, i) => {
-    if (cards[i]) byId.set(s.id, cards[i]);
+    cards.forEach((card) => {
+      const id = card.dataset.stageId;
+      if (id) byId.set(id, card);
   });
   overlay.value = { w: flow.scrollWidth, h: flow.scrollHeight };
   const paths: { d: string; status: string }[] = [];
@@ -197,10 +210,15 @@ function measureEdges(): void {
     const a = byId.get(e.from);
     const b = byId.get(e.to);
     if (!a || !b) continue;
-    const x1 = a.offsetLeft + a.offsetWidth - CONNECT_X_OFFSET;
-    const y1 = a.offsetTop + CONNECT_Y_CENTER;
-    const x2 = b.offsetLeft + CONNECT_X_OFFSET;
-    const y2 = b.offsetTop + CONNECT_Y_CENTER;
+    // Cards are nested in layer columns, so offsetLeft/offsetTop are not
+    // relative to the flow. Rects keep edge coordinates correct after layering.
+    const flowRect = flow.getBoundingClientRect();
+    const aRect = a.getBoundingClientRect();
+    const bRect = b.getBoundingClientRect();
+    const x1 = aRect.right - flowRect.left - CONNECT_X_OFFSET;
+    const y1 = aRect.top - flowRect.top + CONNECT_Y_CENTER;
+    const x2 = bRect.left - flowRect.left + CONNECT_X_OFFSET;
+    const y2 = bRect.top - flowRect.top + CONNECT_Y_CENTER;
     const dx = Math.max(30, Math.abs(x2 - x1) * 0.5);
     paths.push({
       d: `M${x1},${y1} C${x1 + dx},${y1} ${x2 - dx},${y2} ${x2},${y2}`,
@@ -409,25 +427,22 @@ function edgeClass(status: string): string {
           />
         </svg>
 
-        <!-- Stage columns -->
+        <!-- Dependency layers: cards with the same depth are siblings. -->
         <div
           ref="flowRef"
           class="dag-flow"
           role="list"
           :aria-label="t('run.stageListAria')"
         >
+          <div v-for="(layer, layerIndex) in dagLayersForView" :key="layerIndex" class="dag-layer">
           <article
-            v-for="stage in dagStages"
+            v-for="stage in layer"
             :key="stage.id"
+            :data-stage-id="stage.id"
             class="dag-stage-card"
             :class="stageVisFor(stage).cardClass"
             role="listitem"
-            :aria-label="
-              t('run.stageAria', {
-                name: stage.name,
-                status: stageVisFor(stage).label,
-              })
-            "
+            :aria-label="t('run.stageAria', { name: stage.name, status: stageVisFor(stage).label })"
           >
             <!-- Stage header -->
             <header class="stage-head">
@@ -681,6 +696,7 @@ function edgeClass(status: string): string {
               >
             </footer>
           </article>
+          </div>
         </div>
       </div>
     </template>
@@ -875,12 +891,21 @@ function edgeClass(status: string): string {
 .dag-flow {
   display: flex;
   flex-direction: row;
-  align-items: flex-start;
+  align-items: stretch;
   gap: 56px; /* gap for edges to thread through */
   min-width: max-content;
   padding: 8px 4px 16px;
   position: relative;
   z-index: 1;
+}
+
+.dag-layer {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: center;
+  gap: 24px;
+  min-height: 100%;
 }
 
 /* ─── stage card ───────────────────────────────────────────────────────────── */

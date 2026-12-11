@@ -3,6 +3,7 @@ package pacloader
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/huangchengsir/pipewright/internal/pipeline"
@@ -262,12 +263,49 @@ func TestGet_InvalidYAML_FallsBackToStored(t *testing.T) {
 	blobs := &fakeBlobs{content: "this: : is not valid pipewright yaml\n  - broken"}
 	l := newLoader(stored, fakeProjects{info: defaultInfo()}, &fakeTokens{}, blobs)
 
-	cfg, _, err := l.Get(context.Background(), "proj-1", "")
+	cfg, src, err := l.Get(context.Background(), "proj-1", "")
 	if err != nil {
 		t.Fatalf("非法 YAML 绝不应中断运行: %v", err)
 	}
 	if firstStage(cfg) != "stored-pipeline" {
 		t.Fatalf("非法 YAML 应回退库内配置,实际 name=%q", firstStage(cfg))
+	}
+	if !strings.HasPrefix(src.FallbackReason, fallbackInvalid+": ") {
+		t.Fatalf("非法 YAML 应保留具体校验原因,实际 %q", src.FallbackReason)
+	}
+}
+
+func TestGet_InvalidYAML_IncludesValidationDetail(t *testing.T) {
+	stored := &storedLoader{cfg: storedCfg()}
+	content := `version: 1
+stages:
+  - id: duplicate
+    name: One
+    kind: build
+    jobs:
+      - id: job-one
+        name: One
+        type: script
+        script:
+          commands: [echo one]
+  - id: duplicate
+    name: Two
+    kind: build
+    jobs:
+      - id: job-two
+        name: Two
+        type: script
+        script:
+          commands: [echo two]
+`
+	l := newLoader(stored, fakeProjects{info: defaultInfo()}, &fakeTokens{}, &fakeBlobs{content: content})
+
+	_, src, err := l.Get(context.Background(), "proj-1", "")
+	if err != nil {
+		t.Fatalf("非法 YAML 应兼容回退且不冒泡: %v", err)
+	}
+	if !strings.HasPrefix(src.FallbackReason, fallbackInvalid+": ") || !strings.Contains(src.FallbackReason, "duplicate") {
+		t.Fatalf("应区分 invalid_yaml 并包含校验详情,实际 %q", src.FallbackReason)
 	}
 }
 

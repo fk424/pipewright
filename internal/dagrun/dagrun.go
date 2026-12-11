@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 	"time"
@@ -44,7 +45,7 @@ type SpecLoader interface {
 // SpecSource 描述「本次运行的流水线 spec 来自哪里」(配置来源可见性):
 //   - FromRepo=true:由仓库根 `.pipewright.yml` 驱动(GitOps),Ref=取用分支/ref、File=文件名。
 //   - FromRepo=false:由库内(网页编辑)配置驱动;若是「本想用仓库但回退了」,FallbackReason
-//     记回退原因(disabled|no_file|invalid_yaml|degraded|empty|lookup_failed),否则为空。
+//     记回退原因(disabled|no_file|invalid_yaml: detail|degraded|empty|lookup_failed),否则为空。
 type SpecSource struct {
 	HistoryVersionID string
 	Kind             string
@@ -195,7 +196,13 @@ func (r *Runner) Run(ctx context.Context, rn *run.Run, sink run.StepSink) error 
 	var cfg *pipeline.Config
 	var src SpecSource
 	var err error
-	ex, recovering := runretry.ExecutionFrom(ctx)
+	ex, hasExecution := runretry.ExecutionFrom(ctx)
+	// A normal run also receives an execution context so retry checkpoints can
+	// be captured. Only a child attempt whose execution differs from its root is
+	// a recovery; treating every execution context as recovery makes manual runs
+	// load the snapshot and enter the controller-side recovery checkout path.
+	recovering := hasExecution && runretry.IsRecovery(ex)
+	log.Printf("[source-route] execution mode run=%s hasExecution=%t recovering=%t executionType=%T", rn.ID, hasExecution, recovering, ex)
 	if recovering {
 		snapshot := ex.Snapshot()
 		cfg = &pipeline.Config{Spec: snapshot.Spec, HistoryVersionID: snapshot.Source.HistoryVersionID}
@@ -208,13 +215,14 @@ func (r *Runner) Run(ctx context.Context, rn *run.Run, sink run.StepSink) error 
 		rn = &copyRun
 	} else {
 		cfg, src, err = r.loader.Get(ctx, rn.ProjectID, rn.Trigger.Branch)
+		log.Printf("[source-route] loader result run=%s project=%s repo=%t ref=%s file=%s fallback=%s err=%v", rn.ID, rn.ProjectID, src.FromRepo, src.Ref, src.File, src.FallbackReason, err)
 	}
 	if err != nil {
 		return fmt.Errorf("dagrun: load pipeline spec: %w", err)
 	}
 	// 配置来源可见性(Slice 2):本次运行由仓库 `.pipewright.yml` 还是库内(网页)配置驱动,
 	// 经 sink 持久化到运行记录,供运行详情如实展示。best-effort:落库失败仅忽略,不阻断运行。
-	if !src.FromRepo && (src.Kind == "" || src.Kind == "stored") {
+	if !src.FromRepo && (src.Kind == "" || src.Kind == "stored") && cfg != nil {
 		src.HistoryVersionID = cfg.HistoryVersionID
 	}
 	_ = sink.SetSpecSource(ctx, toSinkSpecSource(src))
@@ -252,6 +260,15 @@ func (r *Runner) Run(ctx context.Context, rn *run.Run, sink run.StepSink) error 
 	if err != nil {
 		return fmt.Errorf("dagrun: build graph: %w", err)
 	}
+	if graphSink, ok := sink.(run.StageGraphSink); ok {
+		frozen := make([]run.StageGraph, 0, len(stages))
+		for _, stage := range stages {
+			frozen = append(frozen, run.StageGraph{ID: stage.ID, Name: stage.Name, Needs: append([]string(nil), pipeline.StageDependencies(stages)[stage.ID]...)})
+		}
+		if err := graphSink.SetStageGraph(ctx, frozen); err != nil {
+			return err
+		}
+	}
 
 	// 节点级:拓扑序决定阶段展示序;每个阶段内的 job 按声明序各占一个 step(ordinal 全局连续)。
 	// jobOrdinals[stageID] = 该阶段各 job 的全局 ordinal(jobID→ordinal);stageFirstOrd 供阶段级日志归位。
@@ -261,7 +278,17 @@ func (r *Runner) Run(ctx context.Context, rn *run.Run, sink run.StepSink) error 
 		if recovering {
 			deps = ex.Snapshot().Compiled.Dependencies
 		}
-		ctx, sourceCompatibility = prepareGitSource(ctx, rn, stages, deps, recovering)
+		repositoryCommit := ""
+		if src.FromRepo {
+			repositoryCommit = src.Ref
+		}
+		log.Printf("[source-route] binding input run=%s repo=%t repositoryRef=%s resolvedCommit=%s", rn.ID, src.FromRepo, repositoryCommit, rn.ResolvedCommitSHA)
+		ctx, sourceCompatibility = prepareGitSource(ctx, rn, stages, deps, recovering, repositoryCommit)
+		if source, enabled := run.SourceFromContext(ctx); enabled {
+			log.Printf("[source-route] run=%s project=%s repo=%t ref=%s commit=%s compatibility=%q", rn.ID, rn.ProjectID, src.FromRepo, source.RefName, source.CommitSHA, sourceCompatibility)
+		} else {
+			log.Printf("[source-route] run=%s project=%s source-context-disabled repo=%t ref=%s compatibility=%q", rn.ID, rn.ProjectID, src.FromRepo, src.Ref, sourceCompatibility)
+		}
 	}
 
 	order := graph.TopoOrder()
@@ -467,6 +494,13 @@ func (r *Runner) Run(ctx context.Context, rn *run.Run, sink run.StepSink) error 
 		// 标记的节点由 finishRemaining 兜底:阶段成功→success(如 stub/占位节点);阶段失败→failed
 		// (执行器应已把真失败节点标 failed、上游跳过节点标 skipped;剩余未报的归并到失败结果)。
 		executorStarted = true
+		if _, ok := run.SourceFromContext(ctx); ok {
+			for _, jb := range stage.Jobs {
+				if strings.TrimSpace(jb.Type) == "git_source" {
+					log.Printf("[source-route] run=%s stage=%s invoking source executor", rn.ID, stage.ID)
+				}
+			}
+		}
 		execErr := r.exec(ctx, rn, stage, rep)
 		if errors.Is(execErr, run.ErrSuspended) {
 			return execErr

@@ -12,9 +12,8 @@ package build
 // 即得到一个「在远程机上跑容器工具链」的 Driver,可注入 Builder(WithDriver),无需改 Builder/DAG。
 //
 // 边界(本期地基,后续增量另起):
-//   - **流式**:target.Service.ExecStream 只回 io.ReadCloser(无退出码/无 stdout-stderr 分流),
-//     而 Commander.Stream 需退出码。故本期 Stream 走「同步 Exec + 逐行回放」(命令完成后整段回放
-//     日志再返回退出码);实时逐字流式留待 target 层补「带退出码的流」后再接。
+//   - **流式**:优先使用 target 的带退出码流，输出到达时逐行回调，流结束后返回 SSH
+//     session 的真实退出码；不支持该扩展的旧 RemoteExecer 保留同步 Exec 回退。
 //   - **stdin**:target.Exec 不收 stdin,故 docker login --password-stdin 这类 secret-stdin 操作
 //     在远程模式暂不支持(Run/Stream stdin 非空 → 明确报错)。镜像推送的远程化留后续增量。
 //   - **远程克隆 + runner 调度/标签**:把源码安全送上远程机(token 不进 argv/日志,需 target 层加
@@ -22,6 +21,7 @@ package build
 //     (已单测 + 真容器 e2e)。
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"io"
@@ -37,6 +37,10 @@ var ErrRemoteStdinUnsupported = errors.New("build: remote runner does not suppor
 // 便于 fake 单测注入(不触真 SSH);array 命令经 target 层 shell 转义后交 SSH session(AC-SEC-02)。
 type RemoteExecer interface {
 	Exec(ctx context.Context, serverID string, cmd []string) (*target.ExecResult, error)
+}
+
+type remoteExitStreamExecer interface {
+	ExecStreamWithExit(context.Context, string, []string) (target.ExitStream, error)
 }
 
 type remoteStdinExecer interface {
@@ -84,8 +88,8 @@ func (c *sshCommander) Run(ctx context.Context, name string, args []string, stdi
 	return res.Stdout, res.Stderr, res.ExitCode, nil
 }
 
-// Stream 实现 Commander.Stream:本期走「同步 Exec + 逐行回放」(见文件头边界说明)。
-// 命令在远程机完成后,把 stdout/stderr 逐行回调 onLine,再返回退出码。stdin 非空 → 报错。
+// Stream 实现 Commander.Stream。优先使用带退出码的 SSH 流，输出到达时
+// 按行回调，流结束后返回远端 session 的真实退出码；旧适配器回退到 Exec。
 func (c *sshCommander) Stream(ctx context.Context, name string, args []string, stdin string, onLine func(stream, line string)) (int, error) {
 	if stdin != "" {
 		_, _, code, err := c.runWithStdin(ctx, name, args, stdin)
@@ -96,6 +100,24 @@ func (c *sshCommander) Stream(ctx context.Context, name string, args []string, s
 	cmd := make([]string, 0, len(args)+1)
 	cmd = append(cmd, name)
 	cmd = append(cmd, args...)
+	if stream, ok := c.execer.(remoteExitStreamExecer); ok {
+		rc, err := stream.ExecStreamWithExit(ctx, c.serverID, cmd)
+		if err != nil {
+			return -1, err
+		}
+		defer rc.Close()
+		scanner := bufio.NewScanner(rc)
+		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		for scanner.Scan() {
+			if onLine != nil {
+				onLine("stdout", scanner.Text())
+			}
+		}
+		if err := scanner.Err(); err != nil {
+			return -1, err
+		}
+		return rc.Wait()
+	}
 	res, err := c.execer.Exec(ctx, c.serverID, cmd)
 	if err != nil {
 		return -1, err

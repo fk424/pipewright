@@ -362,19 +362,25 @@ func (s *service) deploy(ctx context.Context, in DeployInput, action string) ([]
 
 // DeployForStage 见接口注释:流水线 deploy_ssh 节点的中途部署(不校验 run 状态、不置终态)。
 func (s *service) DeployForStage(ctx context.Context, runID string, serverIDs []string, cfg map[string]string, strategy string) ([]TargetResult, error) {
+	stageLog := cmdLogFrom(ctx)
+	stageLog(cmdStreamStdout, fmt.Sprintf("· 部署服务开始: 目标数=%d 产物类型=%q 指定来源=%t", len(serverIDs), cfg["artifactType"], cfg["artifactSource"] != ""))
 	if _, ok := runretry.NodeFrom(ctx); ok && s.retry != nil && ctx.Value(retryBypassKey{}) == nil {
+		stageLog(cmdStreamStdout, "· 进入恢复部署路径")
 		return s.deployRecoveryStage(ctx, runID, serverIDs, cfg, strategy)
 	}
 	ctx, done, activityErr := s.beginActivity(ctx, runID)
 	if activityErr != nil {
+		stageLog(cmdStreamStderr, "· 部署活动登记失败")
 		return nil, activityErr
 	}
 	defer done()
 	ctx, policyErr := withUploadPolicy(ctx, cfg)
 	if policyErr != nil {
+		stageLog(cmdStreamStderr, "· 部署上传策略校验失败")
 		return nil, policyErr
 	}
 	if len(serverIDs) == 0 {
+		stageLog(cmdStreamStderr, "· 未解析到部署目标")
 		return nil, ErrNoServers
 	}
 	// 「命令型」部署(artifactType=command):不取构建产物,直接在目标机执行 cfg["restartCommand"]。
@@ -394,20 +400,26 @@ func (s *service) DeployForStage(ctx context.Context, runID string, serverIDs []
 	// 文件发布,保持既有行为;显式 image → 选镜像)。选定后由 deployWithStrategy 据产物类型自动路由。
 	arts, err := s.runs.ListArtifacts(ctx, runID)
 	if err != nil {
+		stageLog(cmdStreamStderr, "· 查询本次运行产物失败")
 		return nil, err
 	}
+	stageLog(cmdStreamStdout, fmt.Sprintf("· 查询本次运行产物完成: 共%d件", len(arts)))
 	artifact, selectionErr := selectStageArtifact(arts, strings.TrimSpace(cfg["artifactType"]), strings.TrimSpace(cfg["artifactSource"]))
 	if selectionErr != nil {
+		stageLog(cmdStreamStderr, "· 部署产物选择失败: "+selectionErr.Error())
 		return nil, selectionErr
 	}
 	if artifact == nil {
+		stageLog(cmdStreamStderr, "· 部署产物选择失败: 无可部署产物")
 		return nil, ErrArtifactNotFound
 	}
+	stageLog(cmdStreamStdout, fmt.Sprintf("· 已选部署产物: 类型=%s 来源阶段=%q 来源节点=%q", artifact.Type, artifact.Metadata["sourceStageId"], artifact.Metadata["sourceJobId"]))
 
 	servers := make([]*target.Server, 0, len(serverIDs))
 	for _, sid := range serverIDs {
 		srv, gerr := s.targets.Get(ctx, sid)
 		if gerr != nil {
+			stageLog(cmdStreamStderr, "· 部署目标配置读取失败: "+sid)
 			if errors.Is(gerr, target.ErrNotFound) {
 				return nil, ErrServerNotFound
 			}
@@ -415,17 +427,21 @@ func (s *service) DeployForStage(ctx context.Context, runID string, serverIDs []
 		}
 		servers = append(servers, srv)
 	}
+	stageLog(cmdStreamStdout, fmt.Sprintf("· 部署目标配置读取完成: %d台", len(servers)))
 
 	if err := s.validateLocalDockerRuntime(*artifact, cfg, strategy); err != nil {
+		stageLog(cmdStreamStderr, "· 部署运行时配置校验失败")
 		return nil, err
 	}
 	if artifact.Type == run.ArtifactImage || LocalDockerEnabled(cfg) {
 		var err error
 		ctx, err = s.beginAttempt(ctx, runID, "stage")
 		if err != nil {
+			stageLog(cmdStreamStderr, "· 部署尝试登记失败，尚未执行目标机命令")
 			return nil, err
 		}
 	}
+	stageLog(cmdStreamStdout, "· 开始在目标机执行部署命令")
 	results := s.deployWithStrategy(ctx, servers, *artifact, cfg, nil, NormalizeStrategy(strategy))
 
 	// 持久化每机结果(填 run-detail targets slot);**不置 run 终态**(dag 调度器控制)。
@@ -437,8 +453,10 @@ func (s *service) DeployForStage(ctx context.Context, runID string, serverIDs []
 		})
 	}
 	if err := s.runs.SaveDeployTargets(ctx, runID, dts); err != nil {
+		stageLog(cmdStreamStderr, "· 部署目标结果保存失败")
 		return nil, err
 	}
+	stageLog(cmdStreamStdout, fmt.Sprintf("· 部署目标结果已保存: %d台", len(results)))
 	return results, nil
 }
 

@@ -3,9 +3,15 @@ package httpapi
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
+	"net/url"
+	"os"
+	"os/exec"
 	"path"
 	"sort"
 	"strings"
@@ -19,6 +25,7 @@ import (
 
 	"github.com/go-git/go-git/v5/storage/memory"
 	"github.com/huangchengsir/pipewright/internal/gitauth"
+	log "github.com/huangchengsir/pipewright/internal/logging"
 	"github.com/huangchengsir/pipewright/internal/project"
 	"github.com/huangchengsir/pipewright/internal/tenancy"
 	"github.com/huangchengsir/pipewright/internal/vault"
@@ -85,6 +92,222 @@ type goGitSourceReader struct {
 	// allowInsecure 仅供测试:为 true 时跳过 SSRF scheme/host 校验(放行 file:// 夹具)。
 	// 生产构造(NewSourceReader)绝不设置此字段。
 	allowInsecure bool
+}
+
+// FetchBlob reads the PAC file through the hosting provider API. This avoids
+// cloning the repository on the controller just to discover the pipeline.
+// Callers can fall back to Blob for Git hosts without a supported API.
+func (g goGitSourceReader) FetchBlob(ctx context.Context, repoURL, username, token, ref, file string) (content, commitSHA string, degraded bool, err error) {
+	if gitauth.IsSSH(repoURL) {
+		return g.fetchSSHBlob(ctx, repoURL, username, token, ref, file)
+	}
+	apiURL, commitURL, ok := hostedBlobURLs(repoURL, ref, file)
+	if !ok {
+		log.Printf("[pac] source host has no single-file API; using compatibility source reader for %s", file)
+		blob, e := g.Blob(ctx, repoURL, username, token, ref, file)
+		if e != nil {
+			return "", "", false, e
+		}
+		return blob.Content, blob.CommitSHA, blob.Degraded, nil
+	}
+	log.Printf("[pac] reading %s from repository API; controller will not clone the repository", file)
+	client := &http.Client{Timeout: sourceCloneTimeout}
+	request := func(raw string) ([]byte, error) {
+		req, e := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
+		if e != nil {
+			return nil, e
+		}
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, e := client.Do(req)
+		if e != nil {
+			return nil, e
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			return nil, fmt.Errorf("source API status %d", resp.StatusCode)
+		}
+		return io.ReadAll(io.LimitReader(resp.Body, maxBlobBytes*2))
+	}
+	var payload struct {
+		Content  string `json:"content"`
+		Encoding string `json:"encoding"`
+	}
+	data, e := request(apiURL)
+	if e != nil {
+		return "", "", true, e
+	}
+	if e = json.Unmarshal(data, &payload); e != nil || payload.Encoding != "base64" {
+		return "", "", true, errSourceCloneFailed
+	}
+	decoded, e := base64.StdEncoding.DecodeString(strings.ReplaceAll(payload.Content, "\n", ""))
+	if e != nil || len(decoded) > maxBlobBytes {
+		return "", "", true, errSourceCloneFailed
+	}
+	commitData, e := request(commitURL)
+	if e != nil {
+		return "", "", true, e
+	}
+	var commit struct {
+		SHA string `json:"sha"`
+	}
+	if e = json.Unmarshal(commitData, &commit); e != nil || commit.SHA == "" {
+		return "", "", true, errSourceCloneFailed
+	}
+	return string(decoded), commit.SHA, false, nil
+}
+
+// fetchSSHBlob uses Git's upload-archive service. The controller receives only
+// the requested file; the Runner later fetches the full worktree.
+func (g goGitSourceReader) fetchSSHBlob(ctx context.Context, repoURL, username, secret, ref, file string) (string, string, bool, error) {
+	if !g.allowInsecure && !gitauth.AllowedRepoURL(repoURL) {
+		return "", "", true, errSourceCloneFailed
+	}
+	if strings.TrimSpace(file) == "" || strings.Contains(file, "..") || strings.HasPrefix(file, "/") {
+		return "", "", true, errSourcePathNotFound
+	}
+	keyFile, cleanup, err := sshKeyFile(secret)
+	if err != nil {
+		return "", "", true, err
+	}
+	defer cleanup()
+	env := append([]string{}, os.Environ()...)
+	if keyFile != "" {
+		sshCommand := "ssh -i " + shellQuote(keyFile) + " -o BatchMode=yes"
+		if knownHosts := strings.TrimSpace(os.Getenv("SSH_KNOWN_HOSTS")); knownHosts != "" {
+			sshCommand += " -o UserKnownHostsFile=" + shellQuote(knownHosts) + " -o StrictHostKeyChecking=yes"
+		}
+		env = append(env, "GIT_SSH_COMMAND="+sshCommand)
+	}
+	ref = strings.TrimSpace(ref)
+	if ref == "" {
+		ref = "HEAD"
+	}
+	shaOutput, err := runGitOutput(ctx, env, "ls-remote", repoURL, ref)
+	if err != nil {
+		return "", "", true, err
+	}
+	commitSHA := firstRemoteSHA(shaOutput)
+	if commitSHA == "" {
+		return "", "", true, errSourcePathNotFound
+	}
+	// Codeup rejects a SHA passed to upload-archive. Fetch the exact object into
+	// a temporary bare repository instead; no worktree is created and `show`
+	// reads only the requested blob from the pinned commit.
+	gitDir, err := os.MkdirTemp("", "pipewright-pac-git-")
+	if err != nil {
+		return "", "", true, err
+	}
+	defer os.RemoveAll(gitDir)
+	if _, err = runGitOutputDir(ctx, env, gitDir, "init", "--bare", "-q"); err != nil {
+		return "", "", true, err
+	}
+	if _, err = runGitOutputDir(ctx, env, gitDir, "remote", "add", "origin", repoURL); err != nil {
+		return "", "", true, err
+	}
+	// Do not fall back to an unfiltered fetch: preparation must not silently
+	// transfer the repository's complete blob set.
+	if _, err = runGitOutputDir(ctx, env, gitDir, "fetch", "--quiet", "--no-tags", "--depth=1", "--filter=blob:none", "origin", commitSHA); err != nil {
+		return "", "", true, err
+	}
+	data, err := runGitOutputDir(ctx, env, gitDir, "show", commitSHA+":"+file)
+	if err != nil {
+		return "", "", true, errSourcePathNotFound
+	}
+	if len(data) > maxBlobBytes {
+		return "", "", true, errSourceCloneFailed
+	}
+	log.Printf("[pac] reading %s at commit %s via SSH partial fetch; controller will not checkout the repository", file, commitSHA)
+	return string(data), commitSHA, false, nil
+}
+
+func sshKeyFile(secret string) (string, func(), error) {
+	if !strings.Contains(secret, "PRIVATE KEY") {
+		return "", func() {}, nil
+	}
+	f, err := os.CreateTemp("", "pipewright-git-key-")
+	if err != nil {
+		return "", nil, err
+	}
+	name := f.Name()
+	cleanup := func() { _ = os.Remove(name) }
+	if err = f.Chmod(0600); err == nil {
+		_, err = f.WriteString(secret)
+	}
+	if closeErr := f.Close(); err == nil {
+		err = closeErr
+	}
+	if err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return name, cleanup, nil
+}
+
+func runGitOutput(ctx context.Context, env []string, args ...string) (string, error) {
+	b, err := runGitOutputBytes(ctx, env, args...)
+	return strings.TrimSpace(string(b)), err
+}
+
+func runGitOutputBytes(ctx context.Context, env []string, args ...string) ([]byte, error) {
+	return runGitOutputDir(ctx, env, "", args...)
+}
+
+func runGitOutputDir(ctx context.Context, env []string, dir string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "git", args...)
+	cmd.Env = env
+	cmd.Dir = dir
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		// Keep credentials and repository URLs out of process logs; retain only
+		// the command category so preparation failures are diagnosable.
+		log.Printf("[pac] git %s failed during single-file repository read", args[0])
+	}
+	return out, err
+}
+
+func firstRemoteSHA(output string) string {
+	for _, line := range strings.Split(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) > 0 && len(fields[0]) == 40 {
+			return fields[0]
+		}
+	}
+	return ""
+}
+
+func shellQuote(value string) string {
+	return "'" + strings.ReplaceAll(value, "'", "'\\''") + "'"
+}
+
+func hostedBlobURLs(raw, ref, file string) (string, string, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.Host == "" || u.Scheme == "" {
+		return "", "", false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "github.com" && host != "gitee.com" {
+		return "", "", false
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) < 2 {
+		return "", "", false
+	}
+	owner, repo := parts[0], strings.TrimSuffix(parts[1], ".git")
+	base := "https://api." + host
+	if host == "github.com" {
+		base = "https://api.github.com"
+	} else {
+		base = "https://gitee.com/api/v5"
+	}
+	quotedFile := url.PathEscape(strings.TrimPrefix(file, "/"))
+	quotedRef := url.QueryEscape(ref)
+	path := owner + "/" + repo
+	return base + "/repos/" + path + "/contents/" + quotedFile + "?ref=" + quotedRef,
+		base + "/repos/" + path + "/commits/" + url.PathEscape(ref), true
 }
 
 // NewSourceReader 构造生产 SourceReader(严格 SSRF 收口;无 init 副作用)。

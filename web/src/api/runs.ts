@@ -59,6 +59,12 @@ export interface RunStep {
   durationMs: number | null;
 }
 
+export interface RunStageGraph {
+  id: string;
+  name: string;
+  needs: string[];
+}
+
 // ─── Trigger ─────────────────────────────────────────────────────────────────
 
 export interface RunTrigger {
@@ -160,7 +166,8 @@ export interface RunDetail {
   projectName: string;
   status: RunStatus;
   trigger: RunTrigger;
-  steps: RunStep[];
+	steps: RunStep[];
+	stageGraph?: RunStageGraph[];
   createdAt: string;
   startedAt: string | null;
   finishedAt: string | null;

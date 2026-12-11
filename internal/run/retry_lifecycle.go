@@ -25,20 +25,26 @@ func WithRetryRuntime(runtime RetryRuntime) PoolOption {
 func (s *service) prepareRetryAttempt(ctx context.Context, id string) (context.Context, error) {
 	rr := s.retryRuntime
 	if rr == nil {
+		log.Printf("[retry-trace] run=%s retry runtime unavailable; execution context unchanged", id)
 		return ctx, nil
 	}
 	retry, err := rr.IsRetry(ctx, id)
 	if err != nil {
+		log.Printf("[retry-trace] run=%s IsRetry error=%v", id, err)
 		return ctx, err
 	}
 	captured, err := rr.HasManifest(ctx, id)
 	if err != nil {
+		log.Printf("[retry-trace] run=%s HasManifest error=%v retry=%t", id, err, retry)
 		return ctx, err
 	}
+	log.Printf("[retry-trace] run=%s before Prepare retry=%t manifest=%t", id, retry, captured)
 	prepared, err := rr.Prepare(ctx, id)
 	if err == nil {
+		log.Printf("[retry-trace] run=%s Prepare success; execution context returned", id)
 		return prepared, nil
 	}
+	log.Printf("[retry-trace] run=%s Prepare failed retry=%t manifest=%t err=%v", id, retry, captured, err)
 	if retry || captured {
 		if restorer, ok := rr.(interface {
 			RestorePreparationFailure(context.Context, string) error

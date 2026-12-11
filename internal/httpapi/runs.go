@@ -29,25 +29,26 @@ type runSubscriber interface {
 
 // runDetailDTO 是 GET /api/runs/{id} 响应体(冻结)。
 type runDetailDTO struct {
-	AccessEnvironmentID string      `json:"accessEnvironmentId,omitempty"`
-	ExecutionKind       string      `json:"executionKind,omitempty"`
-	LogicalRunID        string      `json:"logicalRunId,omitempty"`
-	SourceRunID         string      `json:"sourceRunId,omitempty"`
-	RetryInitiator      string      `json:"retryInitiator,omitempty"`
-	AttemptNumber       int64       `json:"attemptNumber,omitempty"`
-	ID                  string      `json:"id"`
-	ProjectID           string      `json:"projectId"`
-	ProjectName         string      `json:"projectName"`
-	Status              string      `json:"status"`
-	Trigger             triggerInfo `json:"trigger"`
-	Steps               []stepDTO   `json:"steps"`
-	CreatedAt           string      `json:"createdAt"`
-	StartedAt           *string     `json:"startedAt"`
-	FinishedAt          *string     `json:"finishedAt"`
-	DurationMs          *int64      `json:"durationMs"`
+	AccessEnvironmentID string          `json:"accessEnvironmentId,omitempty"`
+	ExecutionKind       string          `json:"executionKind,omitempty"`
+	LogicalRunID        string          `json:"logicalRunId,omitempty"`
+	SourceRunID         string          `json:"sourceRunId,omitempty"`
+	RetryInitiator      string          `json:"retryInitiator,omitempty"`
+	AttemptNumber       int64           `json:"attemptNumber,omitempty"`
+	ID                  string          `json:"id"`
+	ProjectID           string          `json:"projectId"`
+	ProjectName         string          `json:"projectName"`
+	Status              string          `json:"status"`
+	Trigger             triggerInfo     `json:"trigger"`
+	Steps               []stepDTO       `json:"steps"`
+	StageGraph          []stageGraphDTO `json:"stageGraph,omitempty"`
+	CreatedAt           string          `json:"createdAt"`
+	StartedAt           *string         `json:"startedAt"`
+	FinishedAt          *string         `json:"finishedAt"`
+	DurationMs          *int64          `json:"durationMs"`
 	// 配置来源(GitOps 配置来源可见性 · Slice 2):本次运行由仓库 `.pipewright.yml`("repo")还是
 	// 库内网页配置("stored")驱动;""=未记录(老运行)。SpecSourceRef/File 在 repo 来源时有值;
-	// SpecSourceFallback 在 stored 来源且「本想用仓库但回退」时记原因(no_file|invalid_yaml|…)。
+	// SpecSourceFallback 在 stored 来源且「本想用仓库但回退」时记原因(no_file|invalid_yaml: detail|…)。
 	SpecSource         string `json:"specSource"`
 	SpecSourceRef      string `json:"specSourceRef"`
 	SpecSourceFile     string `json:"specSourceFile"`
@@ -77,6 +78,12 @@ type stepDTO struct {
 	StartedAt  *string `json:"startedAt"`
 	FinishedAt *string `json:"finishedAt"`
 	DurationMs *int64  `json:"durationMs"`
+}
+
+type stageGraphDTO struct {
+	ID    string   `json:"id"`
+	Name  string   `json:"name"`
+	Needs []string `json:"needs"`
 }
 
 // runListItemDTO 是 GET /api/runs 列表行(精简;不含 steps/targets/diagnosis)。
@@ -139,6 +146,10 @@ func toRunDetailDTO(r *run.Run, artifacts []run.Artifact, targets []run.DeployTa
 			DurationMs: durationMs(st.StartedAt, st.FinishedAt),
 		})
 	}
+	graph := make([]stageGraphDTO, 0, len(r.StageGraph))
+	for _, stage := range r.StageGraph {
+		graph = append(graph, stageGraphDTO{ID: stage.ID, Name: stage.Name, Needs: stage.Needs})
+	}
 	// diagnosis:Story 7.2 填(失败且已诊断时非 null;否则 null)。冻结子 DTO 形状。
 	var diagnosis *any
 	if dto := toDiagnosisDTO(r.Diagnosis); dto != nil {
@@ -162,6 +173,7 @@ func toRunDetailDTO(r *run.Run, artifacts []run.Artifact, targets []run.DeployTa
 		Status:      r.Status,
 		Trigger:     toTriggerInfo(r.Trigger),
 		Steps:       steps,
+		StageGraph:  graph,
 		CreatedAt:   r.CreatedAt.UTC().Format(time.RFC3339),
 		StartedAt:   rfc3339Ptr(r.StartedAt),
 		FinishedAt:  rfc3339Ptr(r.FinishedAt),
@@ -285,10 +297,12 @@ func makeGetRunHandler(svc run.Service) http.HandlerFunc {
 			writeRunError(w, err)
 			return
 		}
-		// 填 Story 3.4 产物 slot(成功/有产物时非空,否则 [])。读失败不阻断详情(降级为空产物)。
+		// Do not present a storage error as an empty artifact list: deployment
+		// also depends on this query, so a false empty result hides the cause.
 		artifacts, aerr := svc.ListArtifacts(r.Context(), id)
 		if aerr != nil {
-			artifacts = nil
+			writeRunError(w, aerr)
+			return
 		}
 		// 填 Story 4.2 部署 slot(部署过 → 数组;否则 null)。读失败不阻断详情(降级为无部署)。
 		targets, terr := svc.ListDeployTargets(r.Context(), id)

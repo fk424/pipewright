@@ -190,7 +190,9 @@ func NewBuilder(projects project.Service, settings pipeline.SettingsService, v v
 		projects: projects,
 		settings: settings,
 		vault:    v,
-		cloner:   NewCloner(),
+		// Production source checkout uses the host Git client. go-git remains
+		// available to explicit test builders and repository-analysis paths.
+		cloner: NewSystemCloner(),
 	}
 	for _, opt := range opts {
 		opt(b)

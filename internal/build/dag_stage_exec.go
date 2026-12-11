@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/huangchengsir/pipewright/internal/tenancy"
+	"log"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -32,9 +33,8 @@ import (
 // 不同阶段并行执行时各持各的工作区,互不干扰;宿主零落地(RunToolchain = docker run --rm)。
 //
 // job.Config 取值(对齐前端节点表单的 script 类型字段):image(必填)、commands(多行,必填)、
-// workDir(可选,相对工作区根)。非 script/custom 类型的 job 本期不做真实执行(build_image/
-// push_image/deploy_ssh 的真实化是后续 increment),仅打一行诚实占位日志后放行——**不冒充**
-// 真实构建/部署。
+// workDir(可选,相对工作区根)。Remote Runner 的类型路由在 remote_stage_exec.go 中统一处理；
+// 未知类型不得被“放行”，必须显式失败，避免产生假成功。
 //
 // 安全边界(复用 runScriptStep 的铁律):脚本只在隔离容器跑、绝不在宿主执行;命令注入防护
 // (宿主侧 array,用户命令仅容器内 sh 解释);ctx 取消即 kill;secret 注入但出网/落库脱敏。
@@ -47,6 +47,12 @@ import (
 func isScriptJob(jobType string) bool {
 	t := strings.TrimSpace(jobType)
 	return t == pipeline.StepTypeScript || t == "custom" || t == "build_frontend" || t == "build_backend" || t == "templated"
+}
+
+// isRemoteScriptJob runs a command directly on a configured Remote Runner,
+// without pulling or starting a build container.
+func isRemoteScriptJob(jobType string) bool {
+	return strings.TrimSpace(jobType) == "remote_script"
 }
 
 // tplPlaceholder 匹配 {{key}} 占位(key 为标识符)。自定义节点参数渲染用。
@@ -105,9 +111,11 @@ func isBuildImageJob(jobType string) bool {
 func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecutor {
 	return func(ctx context.Context, r *run.Run, stage pipeline.Stage, rep dagrun.StageReporter) (stageErr error) {
 		if err := tenancy.VerifyExecution(ctx); err != nil {
+			_ = rep.Log(context.WithoutCancel(ctx), streamStderr, "阶段执行权限校验失败: "+err.Error())
 			return err
 		}
 		if ex, ok := runretry.ExecutionFrom(ctx); ok {
+			_ = rep.Log(ctx, streamStdout, "· 进入检查点阶段执行路径")
 			return b.runRecoveryStage(ctx, r, stage, rep, reportSink, ex)
 		}
 		// Fail the whole stage during initialization. Do not start a container
@@ -169,13 +177,17 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 				_ = rep.JobRunning(ctx, jb.ID)
 				jr := rep.JobReporter(jb.ID)
 				if strings.TrimSpace(jb.Type) == "git_source" {
-					if _, enabled := run.SourceFromContext(ctx); enabled {
-						if err := b.resolveRunSource(ctx, r); err != nil {
-							_ = jr.Log(ctx, streamStderr, "source checkout or commit binding failed")
+					if source, enabled := run.SourceFromContext(ctx); enabled {
+						if source.CommitSHA == "" {
+							// PAC/source preparation must provide the immutable commit.
+							// Never resolve it by cloning on the controller: the selected
+							// Runner owns the actual source checkout.
+							log.Printf("[checkout-trace] source commit missing run=%s; refusing controller checkout", r.ID)
+							_ = jr.Log(ctx, streamStderr, "source commit missing; controller checkout is disabled")
 							_ = rep.JobDone(ctx, jb.ID, run.StepFailed)
-							return err
+							return run.ErrSourceUnavailable
 						}
-						source, _ := run.SourceFromContext(ctx)
+						log.Printf("[checkout-trace] source metadata already bound run=%s commit=%s; no controller checkout", r.ID, source.CommitSHA)
 						_ = jr.Log(ctx, streamStdout, "confirmed source commit: "+source.CommitSHA)
 						_ = jr.Log(ctx, streamStdout, "source ref: "+source.RefName)
 					} else {
@@ -219,15 +231,29 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 			commitTag = "latest"
 		)
 		if (needsBuild || hasPost || hasPushJob || needsDeployDefaults) && !(b.localContainerCLIUnavailable() && containerJobInStage(stage)) {
+			if needsDeployDefaults {
+				_ = rep.Log(ctx, streamStdout, fmt.Sprintf("→ 解析部署环境 %q 的目标服务器…", r.Trigger.ResolvedEnvironment))
+			}
 			p, s, perr := b.resolve(ctx, r)
 			if perr != nil {
 				_ = rep.Log(ctx, streamStderr, "无法加载项目构建配置:"+perr.Error())
 				return ErrBuildFailed
 			}
 			proj, settings = p, s
+			if needsDeployDefaults {
+				_ = rep.Log(ctx, streamStdout, fmt.Sprintf("· 部署环境 %q 的目标服务器配置已加载", r.Trigger.ResolvedEnvironment))
+			}
 		}
 		needStageWS := hasPost || (needsBuild && !hasJobDAG && !(b.localContainerCLIUnavailable() && containerJobInStage(stage)))
 		if needStageWS {
+			// A source stage is owned by the configured Runner. Reaching this
+			// controller executor means routing failed; never clone as a fallback.
+			if hasGitSourceJob(stage) {
+				log.Printf("[source-route] run=%s stage=%s reached controller checkout path; refusing local source checkout", r.ID, stage.ID)
+				_ = rep.Log(ctx, streamStderr, "source stage reached controller execution; controller checkout is disabled")
+				return run.ErrSourceUnavailable
+			}
+			log.Printf("[checkout-trace] stage workspace requested run=%s project=%s stage=%s needsBuild=%t hasPost=%t jobDAG=%t", r.ID, r.ProjectID, stage.ID, needsBuild, hasPost, hasJobDAG)
 			ws, mkErr := mkTempWorkspace()
 			if mkErr != nil {
 				_ = rep.Log(ctx, streamStderr, "创建临时工作区失败:"+mkErr.Error())
@@ -236,6 +262,8 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 			workspace = ws
 			defer func() { _ = os.RemoveAll(workspace) }() // 宿主零污染
 
+			_ = rep.Log(ctx, streamStdout, "→ 中控执行源码 checkout（本阶段未使用远程 Runner）…")
+			log.Printf("[runner] project=%s stage=%s controller checkout", r.ProjectID, stage.ID)
 			resolved, cerr := b.cloneWithGitAuth(ctx, proj, r, workspace)
 			if cerr != nil {
 				if errors.Is(ctx.Err(), context.Canceled) {
@@ -622,6 +650,7 @@ func (b *Builder) runStageJobsDAG(
 // cloneJobWorkspace 为单个 job 克隆一份独立的临时工作区(并发安全),并恢复本 run 已归档的上游产物。
 // 返回 (workspace, commitTag, cleanup, err);调用方务必在用完后调用 cleanup()。失败时已自行清理。
 func (b *Builder) cloneJobWorkspace(ctx context.Context, r *run.Run, proj *project.Project, rep dagrun.StageReporter) (string, string, func(), error) {
+	log.Printf("[checkout-trace] cloneJobWorkspace start run=%s project=%s", r.ID, r.ProjectID)
 	if shared := recoveryShared(ctx); shared != "" {
 		if err := b.restoreNodeInputs(ctx, shared); err != nil {
 			return "", "", func() {}, err
@@ -641,6 +670,7 @@ func (b *Builder) cloneJobWorkspace(ctx context.Context, r *run.Run, proj *proje
 		return "", "", func() {}, ErrBuildFailed
 	}
 	cleanup := func() { _ = os.RemoveAll(ws) }
+	log.Printf("[checkout-trace] cloneJobWorkspace checkout run=%s path=%s", r.ID, ws)
 
 	resolved, cerr := b.cloneWithGitAuth(ctx, proj, r, ws)
 	if cerr != nil {
@@ -757,6 +787,11 @@ func (b *Builder) runDeployJobWithEnvironment(ctx context.Context, rep dagrun.St
 		return nil
 	}
 	serverIDs := deployServerIDs(jb, settings, envName)
+	targetSource := "所选环境"
+	if cfgString(jb.Config, "serverId") != "" {
+		targetSource = "节点 serverId"
+	}
+	_ = rep.Log(ctx, streamStdout, fmt.Sprintf("· 部署目标解析: 环境=%q 来源=%s 目标数=%d", envName, targetSource, len(serverIDs)))
 	if len(serverIDs) == 0 {
 		recordDeploymentNotDispatched(rep)
 		_ = rep.Log(ctx, streamStderr, fmt.Sprintf("部署节点「%s」无目标服务器(serverId 空且所选环境无有效目标)", jb.Name))
@@ -796,7 +831,7 @@ func (b *Builder) runDeployJobWithEnvironment(ctx context.Context, rep dagrun.St
 	if stratLabel == "" {
 		stratLabel = "rolling(默认)"
 	}
-	_ = rep.Log(ctx, streamStdout, fmt.Sprintf("→ SSH 部署本次产物到服务器 %s(策略 %s)…", strings.Join(serverIDs, ", "), stratLabel))
+	_ = rep.Log(ctx, streamStdout, fmt.Sprintf("→ SSH 部署本次产物到服务器 %s(配置策略 %s, 实际策略 %s, 产物类型 %q, 指定来源=%t)…", strings.Join(serverIDs, ", "), stratLabel, deploy.NormalizeStrategy(strategy), cfg["artifactType"], cfg["artifactSource"] != ""))
 	// 把目标机真实执行的命令 + stdout/stderr 实时回流到本部署步骤日志(脱敏由 sink 侧 Masker 兜底)。
 	dctx := deploy.WithCmdLog(ctx, func(stream, text string) { _ = rep.Log(ctx, stream, text) })
 	if len(stages) > 0 {
@@ -1025,7 +1060,8 @@ func (b *Builder) runBuildImageJob(ctx context.Context, sink run.StepSink, rep d
 	}
 
 	if err := rep.EmitArtifact(ctx, *art); err != nil {
-		_ = rep.Log(ctx, streamStderr, "登记产物失败:"+err.Error())
+		_ = rep.Log(ctx, streamStderr, "登记产物失败，已阻止下游推送/部署")
+		return ErrBuildFailed
 	}
 	return nil
 }

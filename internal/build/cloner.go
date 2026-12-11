@@ -3,7 +3,11 @@ package build
 import (
 	"context"
 	"errors"
+	"fmt"
+	"log"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -147,5 +151,15 @@ func shortSHA(sha string) string {
 
 // mkTempWorkspace 建一个临时构建工作区目录(调用方 defer RemoveAll 销毁;宿主零污染,FR-5)。
 func mkTempWorkspace() (string, error) {
-	return os.MkdirTemp("", "pipewright-build-*")
+	workspace, err := os.MkdirTemp("", "pipewright-build-*")
+	if err != nil {
+		log.Printf("[checkout-trace] workspace create failed prefix=pipewright-build error=%v", err)
+		return "", err
+	}
+	caller := "unknown"
+	if _, file, line, ok := runtime.Caller(1); ok {
+		caller = fmt.Sprintf("%s:%d", filepath.Base(file), line)
+	}
+	log.Printf("[checkout-trace] workspace created path=%s caller=%s", workspace, caller)
+	return workspace, nil
 }

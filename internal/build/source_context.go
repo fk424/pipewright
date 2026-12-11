@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log"
 	"net/url"
 	"os"
 	"strconv"
@@ -18,6 +19,7 @@ type sourceResolveKey struct{}
 
 // resolveRunSource confirms a checkout before publishing the immutable run source.
 func (b *Builder) resolveRunSource(ctx context.Context, r *run.Run) error {
+	log.Printf("[checkout-trace] resolveRunSource start run=%s project=%s", r.ID, r.ProjectID)
 	proj, _, err := b.resolve(ctx, r)
 	if err != nil {
 		return err
@@ -31,6 +33,7 @@ func (b *Builder) resolveRunSource(ctx context.Context, r *run.Run) error {
 		return err
 	}
 	defer os.RemoveAll(ws)
+	log.Printf("[checkout-trace] resolveRunSource workspace run=%s path=%s ref=%s", r.ID, ws, ref)
 	copyRun := *r
 	copyRun.Trigger.Branch = ref
 	resolving := context.WithValue(ctx, sourceResolveKey{}, true)

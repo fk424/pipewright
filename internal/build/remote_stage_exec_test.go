@@ -6,12 +6,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/huangchengsir/pipewright/internal/pipeline"
 	"github.com/huangchengsir/pipewright/internal/project"
 	"github.com/huangchengsir/pipewright/internal/run"
+	"github.com/huangchengsir/pipewright/internal/runretry"
 	"github.com/huangchengsir/pipewright/internal/target"
 )
 
@@ -20,6 +22,15 @@ type fakeRemoteTarget struct {
 	serverIDs map[string]bool
 	cmds      [][]string
 	uploaded  []byte
+}
+
+func (f *fakeRemoteTarget) ExecWithStdin(ctx context.Context, serverID string, cmd []string, _ io.Reader) (*target.ExecResult, error) {
+	if f.serverIDs == nil {
+		f.serverIDs = map[string]bool{}
+	}
+	f.serverIDs[serverID] = true
+	f.cmds = append(f.cmds, cmd)
+	return &target.ExecResult{Stdout: "PIPEWRIGHT_COMMIT=" + checkoutTestSHA + "\nPIPEWRIGHT_TITLE=fixture title\nPIPEWRIGHT_AUTHOR=fixture author\n", ExitCode: 0}, nil
 }
 
 func (f *fakeRemoteTarget) Exec(_ context.Context, serverID string, cmd []string) (*target.ExecResult, error) {
@@ -82,16 +93,13 @@ func TestStageExecutorDispatchesToRemote(t *testing.T) {
 	if local.callCount != 0 {
 		t.Fatalf("远程派发时本地 driver 不应被调,实际 %d 次", local.callCount)
 	}
-	// 应上传工作区 tar.gz + 远端 untar + 远端 docker run。
-	if len(tgt.uploaded) == 0 {
-		t.Fatal("应上传工作区 tar.gz 到远程")
+	// Remote execution must not upload a controller checkout; it only runs the
+	// build container because this test has no source stage.
+	if len(tgt.uploaded) != 0 {
+		t.Fatal("远程构建不应上传控制端工作区")
 	}
-	var sawUntar, sawDockerRun bool
+	var sawDockerRun bool
 	for _, c := range tgt.cmds {
-		joined := strings.Join(c, " ")
-		if strings.Contains(joined, "tar -xzf") {
-			sawUntar = true
-		}
 		if len(c) >= 2 && c[0] == "docker" && c[1] == "run" {
 			sawDockerRun = true
 			if !contains(c, "--entrypoint=") {
@@ -99,8 +107,8 @@ func TestStageExecutorDispatchesToRemote(t *testing.T) {
 			}
 		}
 	}
-	if !sawUntar || !sawDockerRun {
-		t.Fatalf("远程应 untar + docker run;untar=%v run=%v cmds=%v", sawUntar, sawDockerRun, tgt.cmds)
+	if !sawDockerRun {
+		t.Fatalf("远程应 docker run;run=%v cmds=%v", sawDockerRun, tgt.cmds)
 	}
 
 	// 安全铁律:git token 绝不出现在任何远程命令 / 上传内容里(token 全程只在控制机)。
@@ -112,6 +120,223 @@ func TestStageExecutorDispatchesToRemote(t *testing.T) {
 	if bytes.Contains(tgt.uploaded, []byte(gitTokenSecret)) {
 		t.Fatal("git token 泄漏进上传内容!")
 	}
+}
+
+type remoteDockerStream struct{ io.ReadCloser }
+
+func (*remoteDockerStream) Wait() (int, error) { return 0, nil }
+
+type remoteDockerTarget struct{ fakeRemoteTarget }
+
+type checkpointDockerTarget struct{ remoteDockerTarget }
+
+func (f *checkpointDockerTarget) Exec(ctx context.Context, serverID string, cmd []string) (*target.ExecResult, error) {
+	res, err := f.remoteDockerTarget.Exec(ctx, serverID, cmd)
+	if len(cmd) > 1 && cmd[0] == "docker" {
+		switch cmd[1] {
+		case "info":
+			res.Stdout = "fixture-daemon"
+		case "image":
+			if len(cmd) > 2 && cmd[2] == "inspect" {
+				res.Stdout = `{"Id":"sha256:` + strings.Repeat("a", 64) + `","Config":{},"RepoDigests":["registry.invalid/app@sha256:` + strings.Repeat("b", 64) + `"]}`
+			}
+		}
+	}
+	return res, err
+}
+
+func (f *remoteDockerTarget) ExecStreamWithExit(_ context.Context, serverID string, cmd []string) (target.ExitStream, error) {
+	f.serverIDs[serverID] = true
+	f.cmds = append(f.cmds, cmd)
+	return &remoteDockerStream{ReadCloser: io.NopCloser(strings.NewReader("docker output line\n"))}, nil
+}
+
+func (f *remoteDockerTarget) Exec(ctx context.Context, serverID string, cmd []string) (*target.ExecResult, error) {
+	res, err := f.fakeRemoteTarget.Exec(ctx, serverID, cmd)
+	if len(cmd) > 1 && cmd[1] == "inspect" {
+		res.Stdout = `{"Id":"sha256:` + strings.Repeat("a", 64) + `","RepoDigests":["registry.invalid/app@sha256:` + strings.Repeat("b", 64) + `"]}`
+	}
+	return res, err
+}
+
+func TestRemoteBuildPushAndDeployRouting(t *testing.T) {
+	b := newRemoteTestBuilder(&recordingDriver{})
+	b.projects = fakeProjects{proj: &project.Project{ID: "p1", Name: "app"}}
+	b.settings = fakeSettings{settings: &pipeline.Settings{}}
+	tgt := &remoteDockerTarget{fakeRemoteTarget: fakeRemoteTarget{serverIDs: map[string]bool{}}}
+	ctx := context.Background()
+	r := &run.Run{ID: "run-remote", ProjectID: "p1", Trigger: run.Trigger{Commit: "deadbeef"}}
+	exec := NewStageExecutorWithRunner(b, nil, fakeRunnerLookup{serverID: "build-runner"}, tgt)
+	build := pipeline.Stage{ID: "build", Name: "Build", Jobs: []pipeline.Job{{ID: "image", Name: "Image", Type: "build_image"}}}
+	buildReport := newPushReport()
+	if err := exec(ctx, r, build, buildReport); err != nil {
+		t.Fatal(err)
+	}
+	if buildReport.done["image"] != run.StepSuccess || buildReport.evidence["image"] != run.ExecutionReal {
+		t.Fatalf("build result: done=%v evidence=%v", buildReport.done, buildReport.evidence)
+	}
+	if !strings.Contains(strings.Join(buildReport.logs, "\n"), "image: docker output line") {
+		t.Fatalf("build stdout not on image job: %v", buildReport.logs)
+	}
+	b.artifactLister = func(context.Context, string) ([]run.Artifact, error) { return buildReport.arts, nil }
+	push := pipeline.Stage{ID: "push", Name: "Push", Needs: []string{"build"}, Jobs: []pipeline.Job{{ID: "push-job", Name: "Push", Type: "push_image", Config: map[string]any{"registry": "registry.invalid", "imageName": "app", "tag": "latest"}}}}
+	pushReport := newPushReport()
+	if err := exec(ctx, r, push, pushReport); err != nil {
+		t.Fatal(err)
+	}
+	if pushReport.done["push-job"] != run.StepSuccess || pushReport.evidence["push-job"] != run.ExecutionReal {
+		t.Fatalf("push result: done=%v evidence=%v", pushReport.done, pushReport.evidence)
+	}
+	if !strings.Contains(strings.Join(pushReport.logs, "\n"), "push-job: docker output line") {
+		t.Fatalf("push stdout not on push job: %v", pushReport.logs)
+	}
+	var dockerOps []string
+	for _, cmd := range tgt.cmds {
+		if len(cmd) > 1 && cmd[0] == "docker" {
+			dockerOps = append(dockerOps, cmd[1])
+		} else if len(cmd) > 3 && cmd[0] == "env" && cmd[2] == "docker" {
+			dockerOps = append(dockerOps, cmd[3])
+		}
+	}
+	if !reflect.DeepEqual(dockerOps, []string{"build", "inspect", "tag", "push", "inspect"}) {
+		t.Fatalf("unexpected remote docker operations: %v", dockerOps)
+	}
+	dep := &stubStageDeployer{}
+	b.deployer = dep
+	before := len(tgt.cmds)
+	deployStage := pipeline.Stage{ID: "deploy", Jobs: []pipeline.Job{{ID: "deploy-job", Type: "deploy_ssh", Config: map[string]any{"serverId": "deploy-target", "artifactType": "command", "restartCommand": "true"}}}}
+	if err := exec(ctx, r, deployStage, newPushReport()); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(dep.gotServers, []string{"deploy-target"}) || len(tgt.cmds) != before {
+		t.Fatalf("deploy must use its target, not build runner: target=%v runner commands=%v", dep.gotServers, tgt.cmds[before:])
+	}
+}
+
+func TestRemotePushCheckpointAllowsExplicitDeploySource(t *testing.T) {
+	build := pipeline.Stage{ID: "build", Name: "Build", Kind: "build", Jobs: []pipeline.Job{{ID: "image", Name: "Image", Type: "build_image"}}}
+	push := pipeline.Stage{ID: "push", Name: "Push", Kind: "build", Needs: []string{"build"}, Jobs: []pipeline.Job{{ID: "publish", Name: "Publish", Type: "push_image", Config: map[string]any{"registry": "registry.invalid", "imageName": "app", "tag": "latest"}}}}
+	deploy := pipeline.Stage{ID: "deploy", Name: "Deploy", Kind: "deploy", Needs: []string{"push"}, Jobs: []pipeline.Job{{ID: "release", Name: "Release", Type: "deploy_ssh", Config: map[string]any{"serverId": "deploy-target", "artifactType": "image", "artifactSource": `{"stageId":"push","jobId":"publish","declarationIndex":0}`}}}}
+	h := newRetryHarness(t, pipeline.Spec{Stages: []pipeline.Stage{build, push, deploy}}, func(s *runretry.Snapshot) {
+		s.Settings = map[string]any{}
+	})
+	tgt := &checkpointDockerTarget{remoteDockerTarget{fakeRemoteTarget: fakeRemoteTarget{serverIDs: map[string]bool{}}}}
+	// Deploy runs on the controller, which has no image in its Docker daemon.
+	// Only the pushed registry digest may be used as its image identity.
+	controller := &recordingDriver{}
+	h.b.driver = controller
+	dep := &stubStageDeployer{}
+	h.b.deployer = dep
+	var arts []run.Artifact
+	h.b.artifactLister = func(context.Context, string) ([]run.Artifact, error) { return arts, nil }
+	ctx, err := h.s.Prepare(context.Background(), "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := &run.Run{ID: "root", ProjectID: "p1", Trigger: run.Trigger{Commit: checkoutTestSHA, ResolvedEnvironment: "test"}}
+	exec := NewStageExecutorWithRunner(h.b, nil, fakeRunnerLookup{serverID: "build-runner"}, tgt)
+	for _, stage := range []pipeline.Stage{build, push, deploy} {
+		rep := newPushReport()
+		if err := exec(ctx, r, stage, rep); err != nil {
+			t.Fatalf("stage %s failed: %v; logs=%v", stage.ID, err, rep.logs)
+		}
+		arts = append(arts, rep.arts...)
+	}
+	if !reflect.DeepEqual(dep.gotServers, []string{"deploy-target"}) {
+		t.Fatalf("deploy never reached configured target: %v", dep.gotServers)
+	}
+	if controller.callCount != 0 {
+		t.Fatalf("controller must not inspect Runner images: %d calls", controller.callCount)
+	}
+	for _, id := range []string{"image", "publish"} {
+		stage := "build"
+		if id == "publish" {
+			stage = "push"
+		}
+		n := h.node(t, "root", stage, id)
+		var status string
+		if err := h.store.DB.QueryRow("SELECT status FROM run_retry_nodes WHERE attempt_id='root' AND node_key=?", n.Key).Scan(&status); err != nil || status != run.StepSuccess {
+			t.Fatalf("%s checkpoint status=%q err=%v", id, status, err)
+		}
+	}
+}
+
+func TestRemoteBuildFailsWhenArtifactCannotBeStored(t *testing.T) {
+	b := newRemoteTestBuilder(&recordingDriver{})
+	b.projects = fakeProjects{proj: &project.Project{ID: "p1", Name: "app"}}
+	tgt := &remoteDockerTarget{fakeRemoteTarget: fakeRemoteTarget{serverIDs: map[string]bool{}}}
+	rep := newPushReport()
+	rep.emitErr = true
+	stage := pipeline.Stage{ID: "build", Jobs: []pipeline.Job{{ID: "image", Type: "build_image"}}}
+	r := &run.Run{ID: "run-remote", ProjectID: "p1", Trigger: run.Trigger{Commit: "deadbeef"}}
+	err := NewStageExecutorWithRunner(b, nil, fakeRunnerLookup{serverID: "build-runner"}, tgt)(context.Background(), r, stage, rep)
+	if err != ErrBuildFailed || rep.done["image"] != run.StepFailed {
+		t.Fatalf("missing artifact reported as build success: err=%v done=%v", err, rep.done)
+	}
+	if !strings.Contains(strings.Join(rep.logs, "\n"), "登记产物失败") {
+		t.Fatalf("missing artifact failure log: %v", rep.logs)
+	}
+}
+
+func TestDeployStageUsesEnvironmentTargetWithoutBuildRunner(t *testing.T) {
+	b := newRemoteTestBuilder(&recordingDriver{})
+	b.settings = fakeSettings{settings: &pipeline.Settings{Environments: []pipeline.Environment{{Name: "prod", TargetServerIDs: []string{"deploy-target"}}}}}
+	dep := &stubStageDeployer{}
+	b.deployer = dep
+	tgt := &fakeRemoteTarget{}
+	stage := pipeline.Stage{ID: "deploy", Jobs: []pipeline.Job{{ID: "deploy-job", Name: "Deploy", Type: "deploy_ssh", Config: map[string]any{"artifactType": "command", "restartCommand": "true"}}}}
+	r := &run.Run{ID: "run-remote", ProjectID: "p1", Trigger: run.Trigger{ResolvedEnvironment: "prod"}}
+	rep := newPushReport()
+	if err := NewStageExecutorWithRunner(b, nil, fakeRunnerLookup{serverID: "build-runner"}, tgt)(context.Background(), r, stage, rep); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(dep.gotServers, []string{"deploy-target"}) || rep.done["deploy-job"] != run.StepSuccess {
+		t.Fatalf("deploy target=%v status=%v logs=%v", dep.gotServers, rep.done, rep.logs)
+	}
+	if len(tgt.cmds) != 0 || len(tgt.uploaded) != 0 {
+		t.Fatalf("deploy must not touch build runner: commands=%v", tgt.cmds)
+	}
+	for _, line := range rep.logs {
+		if strings.Contains(line, "未绑定可用远程 Runner") {
+			t.Fatalf("misleading build runner message on deploy: %s", line)
+		}
+	}
+}
+
+type missingDeployCheckpoint struct{ runretry.Execution }
+
+func (missingDeployCheckpoint) ControlNode(string, string) (runretry.NodeRef, bool) {
+	return runretry.NodeRef{}, false
+}
+
+func TestDeployCheckpointInitializationFailureIsLogged(t *testing.T) {
+	b := newRemoteTestBuilder(&recordingDriver{})
+	rep := newPushReport()
+	stage := pipeline.Stage{ID: "deploy", Jobs: []pipeline.Job{{ID: "deploy-job", Type: "deploy_ssh", Config: map[string]any{"serverId": "deploy-target", "artifactType": "image"}}}}
+	r := &run.Run{ID: "run-remote", ProjectID: "p1"}
+	ctx := runretry.WithExecution(context.Background(), missingDeployCheckpoint{})
+	err := NewStageExecutorWithRunner(b, nil, fakeRunnerLookup{serverID: "build-runner"}, &fakeRemoteTarget{})(ctx, r, stage, rep)
+	if err == nil || !strings.Contains(strings.Join(rep.logs, "\n"), "检查点初始化失败") {
+		t.Fatalf("early failure must have an actionable log: err=%v logs=%v", err, rep.logs)
+	}
+}
+
+func TestRemoteSourceImageRunsCheckoutInContainer(t *testing.T) {
+	b := newRemoteTestBuilder(&recordingDriver{})
+	target := &fakeRemoteTarget{}
+	exec := NewStageExecutorWithRunner(b, nil, fakeRunnerLookup{serverID: "srv-source"}, target)
+	ctx := run.WithSourceContext(context.Background(), run.SourceContext{})
+	stage := sourceStage()
+	stage.Jobs[0].Config = map[string]any{"image": "alpine/git:2.45"}
+	if err := exec(ctx, &run.Run{ID: "source-image", ProjectID: "p1", Trigger: run.Trigger{Branch: "main"}}, stage, &fakeReporter{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, cmd := range target.cmds {
+		if len(cmd) > 2 && cmd[0] == "docker" && cmd[1] == "run" && strings.Contains(strings.Join(cmd, " "), "alpine/git:2.45") {
+			return
+		}
+	}
+	t.Fatalf("source image checkout did not use docker: %v", target.cmds)
 }
 
 func TestRecoveryRemoteDriverBuildIsReal(t *testing.T) {

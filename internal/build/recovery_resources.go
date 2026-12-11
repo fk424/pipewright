@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"github.com/google/uuid"
 	"github.com/huangchengsir/pipewright/internal/runretry"
 	"github.com/huangchengsir/pipewright/internal/target"
@@ -33,9 +34,9 @@ func knownCLIExit(ctx context.Context, code int, err error) bool {
 }
 
 func (d *shellDriver) resourceRuntime(ctx context.Context) (string, error) {
-	out, _, code, err := d.cmdr.Run(ctx, d.bin, []string{"info", "--format", "{{.ID}}"}, "")
+	out, stderr, code, err := d.cmdr.Run(ctx, d.bin, []string{"info", "--format", "{{.ID}}"}, "")
 	if err != nil || code != 0 || strings.TrimSpace(out) == "" || len(out) > 4096 {
-		return "", runretry.ErrUnavailable
+		return "", fmt.Errorf("runretry: remote runtime evidence unavailable: command=%s info-exit=%d stdout=%q stderr=%q cause=%w; verify SSH environment with check-remote-runner-env.sh", d.bin, code, strings.TrimSpace(out), strings.TrimSpace(stderr), err)
 	}
 	sum := sha256.Sum256([]byte(d.bin + "\x00" + strings.TrimSpace(out)))
 	return hex.EncodeToString(sum[:]), nil
@@ -51,19 +52,22 @@ func (d *shellDriver) startOwnedResource(ctx context.Context, kind, name, owner 
 	}
 	runtime, err := d.resourceRuntime(ctx)
 	if err != nil {
-		return v, err
+		return v, fmt.Errorf("runretry: resource runtime check failed: %w", err)
 	}
 	v.ref.RuntimeID = runtime
 	if remote, ok := d.cmdr.(*sshCommander); ok {
 		v.ref.ServerID = remote.serverID
 		binding, e := remoteBinding(ctx, remote.execer, remote.serverID)
 		if e != nil {
-			return v, e
+			return v, fmt.Errorf("runretry: Runner binding evidence unavailable server=%s: %w", remote.serverID, e)
 		}
 		v.ref.ConnectionFingerprint = binding
 	}
 	v.recordID, err = runretry.TrackResource(ctx, v.ref)
-	return v, err
+	if err != nil {
+		return v, fmt.Errorf("runretry: resource record unavailable: %w", err)
+	}
+	return v, nil
 }
 func (d *shellDriver) recordOwnedResource(ctx context.Context, v ownedService, state string) error {
 	if v.recordID == "" {

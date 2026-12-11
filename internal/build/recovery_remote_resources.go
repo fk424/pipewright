@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"github.com/huangchengsir/pipewright/internal/runretry"
 	"github.com/huangchengsir/pipewright/internal/target"
 	"strings"
@@ -49,11 +50,11 @@ func remoteBinding(ctx context.Context, t RemoteExecer, id string) (string, erro
 		Capture(context.Context, string) (target.ConnectionSnapshot, error)
 	})
 	if !ok {
-		return "", runretry.ErrUnavailable
+		return "", fmt.Errorf("target does not expose Capture for pinned Runner")
 	}
 	s, e := c.Capture(ctx, id)
 	if e != nil {
-		return "", e
+		return "", fmt.Errorf("Capture(%s) failed: %w", id, e)
 	}
 	b, _ := json.Marshal(struct {
 		ID, Host, User, Credential string

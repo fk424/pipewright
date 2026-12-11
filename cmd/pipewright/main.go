@@ -592,7 +592,7 @@ func runPlatform() (restart func()) {
 			pacGitAuthResolver{vault: credVault},
 			pacBlobFetcher{httpapi.NewSourceReader()},
 			pacGlobalOverride,
-		)}, customNodes: customNodeSvc}
+		).RequireRepository()}, customNodes: customNodeSvc}
 		retryBindings.loader = specLoader
 		if pacGlobalOverride {
 			log.Printf("[pac] Global override enabled: .pipewright.yml applies to all projects (PIPEWRIGHT_PAC_RUNTIME=1; per-project switches are ignored)")
@@ -1125,6 +1125,11 @@ func (r pacGitAuthResolver) AcquireGitAuth(ctx context.Context, id string) (stri
 type pacBlobFetcher struct{ reader httpapi.SourceReader }
 
 func (b pacBlobFetcher) FetchBlob(ctx context.Context, repoURL, username, token, ref, file string) (string, string, bool, error) {
+	if reader, ok := b.reader.(interface {
+		FetchBlob(context.Context, string, string, string, string, string) (string, string, bool, error)
+	}); ok {
+		return reader.FetchBlob(ctx, repoURL, username, token, ref, file)
+	}
 	blob, err := b.reader.Blob(ctx, repoURL, username, token, ref, file)
 	if err != nil {
 		return "", "", false, err

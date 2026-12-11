@@ -36,6 +36,7 @@ RUN mkdir -p /data
 
 # ---- 运行镜像 ----
 FROM alpine:3.24
+RUN apk add --no-cache ca-certificates git openssh-client
 COPY --from=build /pipewright /pipewright
 COPY --from=build /app/LICENSE /app/THIRD_PARTY_NOTICES /licenses/
 COPY --from=build --chown=65532:65532 /data /data

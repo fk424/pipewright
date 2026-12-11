@@ -26,9 +26,17 @@ func TestWorkspaceCleanupIsBoundedAndCannotFollowChangedTarget(t *testing.T) {
 			if e != nil {
 				t.Fatal(e)
 			}
-			if !strings.HasPrefix(w.Directory(), "/tmp/pipewright-work-") || w.Archive() != w.root+"/source.tar.gz" || len(d.gotCmd) != 6 || d.gotCmd[2] != createWorkspaceScript {
+			if !strings.HasPrefix(w.Directory(), "/tmp/pipewright-remote/") || w.Archive() != w.root+"/source.tar.gz" || len(d.gotCmd) != 6 || d.gotCmd[2] != createWorkspaceScript {
 				t.Fatal("unexpected creation boundary")
 			}
+			captured, e := w.Capture(ctx, srv.ID)
+			if e != nil || captured.Fingerprint() != w.approved.Fingerprint() {
+				t.Fatalf("workspace evidence binding mismatch: err=%v", e)
+			}
+			if _, e = w.Capture(ctx, "other-runner"); !errors.Is(e, ErrTargetChanged) {
+				t.Fatalf("workspace evidence accepted another runner: %v", e)
+			}
+			e = nil
 			d.gotAddr = ""
 			switch variant {
 			case "host":

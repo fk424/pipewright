@@ -63,6 +63,7 @@ import AppButton from "../components/ui/AppButton.vue";
 import { useRunRetry } from "../composables/useRunRetry";
 import {useAuthorizedRequestScope} from "../composables/useAuthorizedRequestScope";
 import {useSessionStore} from "../stores/session";
+import type { PipelineStage } from "../api/pipeline";
 
 // ─── route ────────────────────────────────────────────────────────────────────
 
@@ -117,6 +118,21 @@ const loadError = computed(() =>
         : t("runDetail.loadRequestFailed"),
 );
 const run = ref<RunDetail | null>(null);
+const pipelineStages = computed<PipelineStage[]>(() =>
+  (run.value?.stageGraph ?? []).map((stage) => ({
+    id: stage.id,
+    name: stage.name,
+    kind: "build",
+    needs: stage.needs,
+    // The run graph contains stage edges; steps are attached by their frozen
+    // stage name and do not need mutable job definitions here.
+    jobs: run.value?.steps
+      .filter((step) => step.stage === stage.name || step.stage === stage.id)
+      .map((step) => ({ id: step.id, name: step.name, type: "run", summary: "", config: {} })) ?? [],
+  })),
+);
+// The run DTO contains step status, while the pipeline snapshot contains the
+// stage edges needed to render fan-out/fan-in consistently across the page.
 const session=useSessionStore();
 const cancelQuery=computed(()=>({action:'run.cancel',resourceId:runId.value}));
 const cancelPermission=usePermission(cancelQuery);
@@ -1368,6 +1384,13 @@ function nodeClass(status: StepStatus): string {
           </div>
         </div>
 
+        <!-- Earlier stages keep their artifacts even if a later deploy fails. -->
+        <ArtifactList
+          v-if="run.artifacts.length > 0 || run.status === 'success'"
+          :artifacts="run.artifacts"
+          :run-id="run.id"
+        />
+
         <!-- ══════════════════════════════════════════════════════════════
              5-STATE SECTION — driven by run.status
              骨架所有权:下方每个 v-if 分支是独立的具名骨架区块。
@@ -1386,6 +1409,7 @@ function nodeClass(status: StepStatus): string {
                 :run-id="run.id"
                 :project-id="run.projectId"
                 :steps="run.steps"
+                :pipeline-stages="pipelineStages"
                 :run-status="run.status"
                 :recovery="recovery.context.value"
                 @retry="openRetry"
@@ -1398,6 +1422,7 @@ function nodeClass(status: StepStatus): string {
               <RunStepList
                 :run-id="run.id"
                 :steps="run.steps"
+                :pipeline-stages="pipelineStages"
                 :selected="selectedStepOrdinal"
                 :recovery="recovery.context.value"
                 @retry="openRetry"
@@ -1430,6 +1455,7 @@ function nodeClass(status: StepStatus): string {
                 :run-id="run.id"
                 :project-id="run.projectId"
                 :steps="run.steps"
+                :pipeline-stages="pipelineStages"
                 :run-status="run.status"
                 :recovery="recovery.context.value"
                 @retry="openRetry"
@@ -1456,16 +1482,6 @@ function nodeClass(status: StepStatus): string {
                 }}</span>
               </div>
             </div>
-
-            <!--
-              ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-              构建产物列表 (Story 3-4 / FR-6 实现)
-              成功态填 run-detail 冻结 artifacts slot:type 徽标 + name + reference(可复制)+ 大小。
-              产物契约是 Epic 3 一等交付物;Epic 4 部署按 (type, reference) 消费。
-              不扰终端(3-6)/零停机(Epic 4)/诊断(7-2)slot。
-              ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-            -->
-            <ArtifactList :artifacts="run.artifacts" :run-id="run.id" />
 
             <!--
               ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -1497,6 +1513,7 @@ function nodeClass(status: StepStatus): string {
               <RunStepList
                 :run-id="run.id"
                 :steps="run.steps"
+                :pipeline-stages="pipelineStages"
                 :selected="selectedStepOrdinal"
                 :recovery="recovery.context.value"
                 @retry="openRetry"
@@ -2012,6 +2029,7 @@ function nodeClass(status: StepStatus): string {
                 :run-id="run.id"
                 :project-id="run.projectId"
                 :steps="run.steps"
+                :pipeline-stages="pipelineStages"
                 :run-status="run.status"
                 :recovery="recovery.context.value"
                 @retry="openRetry"
@@ -2103,6 +2121,7 @@ function nodeClass(status: StepStatus): string {
                 :run-id="run.id"
                 :project-id="run.projectId"
                 :steps="run.steps"
+                :pipeline-stages="pipelineStages"
                 :run-status="run.status"
                 :recovery="recovery.context.value"
                 @retry="openRetry"
@@ -2245,6 +2264,7 @@ function nodeClass(status: StepStatus): string {
                 :run-id="run.id"
                 :project-id="run.projectId"
                 :steps="run.steps"
+                :pipeline-stages="pipelineStages"
                 :run-status="run.status"
                 :recovery="recovery.context.value"
                 @retry="openRetry"

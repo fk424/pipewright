@@ -22,6 +22,7 @@ package pacloader
 import (
 	"context"
 	"errors"
+	"fmt"
 	log "github.com/huangchengsir/pipewright/internal/logging"
 	"strings"
 
@@ -36,7 +37,7 @@ const DefaultFile = ".pipewright.yml"
 const (
 	fallbackDisabled = "disabled"      // 每项目开关关闭且非全局强开
 	fallbackNoFile   = "no_file"       // 仓库无 .pipewright.yml / 拉取报错(多数项目的正常路径)
-	fallbackInvalid  = "invalid_yaml"  // YAML 解析/校验失败
+	fallbackInvalid  = "invalid_yaml"  // YAML 解析/校验失败;后接具体原因
 	fallbackDegraded = "degraded"      // 克隆降级,无法读文件
 	fallbackEmpty    = "empty"         // 文件存在但内容为空
 	fallbackLookup   = "lookup_failed" // 项目查询失败 / 缺仓库地址 / 缺依赖
@@ -96,6 +97,7 @@ type Loader struct {
 	tokens         GitAuthRevealer
 	blobs          BlobFetcher
 	globalOverride bool
+	requireRepo    bool
 }
 
 // New 构造装饰器。inner 必填(回退目标);projects/blobs 任一为 nil 时退化为纯透传(仅回退)。
@@ -104,6 +106,14 @@ type Loader struct {
 // 全局强开的历史行为兼容);常规路径传 false,由每项目开关(ProjectInfo.PacEnabled)决定。
 func New(inner SpecLoader, projects ProjectLookup, tokens GitAuthRevealer, blobs BlobFetcher, globalOverride bool) *Loader {
 	return &Loader{inner: inner, projects: projects, tokens: tokens, blobs: blobs, globalOverride: globalOverride}
+}
+
+// RequireRepository makes PAC authoritative when it is enabled. A missing,
+// unreadable, or invalid .pipewright.yml fails preparation instead of silently
+// running a different pipeline from the web editor.
+func (l *Loader) RequireRepository() *Loader {
+	l.requireRepo = true
+	return l
 }
 
 // Get 实现 dagrun.SpecLoader:尝试用**运行分支**的 `.pipewright.yml` 覆盖(分支为空时退化为
@@ -115,6 +125,9 @@ func (l *Loader) Get(ctx context.Context, projectID, branch string) (*pipeline.C
 	}
 	if refOrReason == "credential_unavailable" {
 		return nil, SpecSource{FallbackReason: refOrReason}, ErrCredentialUnavailable
+	}
+	if l.requireRepo && refOrReason != fallbackDisabled {
+		return nil, SpecSource{FromRepo: true, Ref: strings.TrimSpace(branch), File: DefaultFile, FallbackReason: refOrReason}, fmt.Errorf("pac: repository pipeline preparation failed: %s", refOrReason)
 	}
 	inner, err := l.inner.Get(ctx, projectID)
 	return inner, SpecSource{FromRepo: false, FallbackReason: refOrReason}, err
@@ -167,8 +180,7 @@ func (l *Loader) tryOverride(ctx context.Context, projectID, branch string) (cfg
 
 	content, commitSHA, degraded, ferr := l.blobs.FetchBlob(ctx, info.RepoURL, username, token, ref, DefaultFile)
 	if ferr != nil {
-		// 文件不存在 / 克隆失败 → 回退(正常路径:多数项目没有 .pipewright.yml)。
-		debugf("project %s: %s was not found (falling back to stored configuration)", projectID, DefaultFile)
+		debugf("project %s: failed to read %s during repository pipeline preparation", projectID, DefaultFile)
 		return nil, fallbackNoFile, false
 	}
 	if degraded {
@@ -181,15 +193,30 @@ func (l *Loader) tryOverride(ctx context.Context, projectID, branch string) (cfg
 
 	parsed, perr := pipelineyaml.Parse([]byte(content))
 	if perr != nil {
-		// YAML 非法 → 回退(绝不让坏 YAML 中断运行)。错误不含密钥但仍只记 debug。
-		debugf("project %s: %s parsing/validation failed; falling back to stored configuration", projectID, DefaultFile)
-		return nil, fallbackInvalid, false
+		// 保持兼容的回退行为,但把具体错误带入运行来源诊断,避免看起来像文件缺失。
+		reason := invalidReason(perr)
+		debugf("project %s: %s parsing/validation failed: %s; falling back to stored configuration", projectID, DefaultFile, reason)
+		return nil, reason, false
 	}
 	debugf("project %s: using repository %s (branch %s) for this run", projectID, DefaultFile, ref)
 	if commitSHA != "" {
 		ref = commitSHA
 	}
 	return &parsed, ref, true
+}
+
+// invalidReason returns a bounded, single-line diagnostic safe to persist in a
+// run's spec-source metadata.
+func invalidReason(err error) string {
+	detail := strings.Join(strings.Fields(err.Error()), " ")
+	const maxDetail = 500
+	if len(detail) > maxDetail {
+		detail = detail[:maxDetail] + "..."
+	}
+	if detail == "" {
+		detail = "unknown parse or validation error"
+	}
+	return fallbackInvalid + ": " + detail
 }
 
 // debugf 记录回退原因(诊断用)。绝不打印 token / 仓库 URL 凭据。

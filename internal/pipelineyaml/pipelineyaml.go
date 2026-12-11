@@ -229,11 +229,17 @@ func Marshal(spec pipeline.Spec) ([]byte, error) {
 // (字符串 KV;commands/env 以 JSON 编码进单值,与画布 jobConfigSchema 对齐)。
 func jobConfig(jn jobNode) (map[string]any, error) {
 	cfg := map[string]any{}
+	if strings.TrimSpace(jn.Type) == "custom" && jn.Script != nil && len(jn.Script.Commands) > 0 {
+		return nil, errors.New("custom 任务的 commands 必须在库中的 custom node 配置, YAML 只能覆盖 image")
+	}
 	// 先放 config: 原样透传(字符串 KV),再让 script 块覆盖约定键。
 	for k, v := range jn.Config {
 		k = strings.TrimSpace(k)
 		if k == "" {
 			return nil, errors.New("config 键不能为空")
+		}
+		if strings.TrimSpace(jn.Type) == "custom" && k == configKeyCommands {
+			return nil, errors.New("custom 任务的 commands 必须在库中的 custom node 配置, YAML 只能覆盖 image")
 		}
 		cfg[k] = v
 	}
@@ -443,8 +449,7 @@ func decodeStringMap(s string) (map[string]string, bool) {
 func sanitizeYAMLErr(err error) string {
 	msg := err.Error()
 	msg = strings.TrimPrefix(msg, "yaml: ")
-	if i := strings.IndexByte(msg, '\n'); i >= 0 {
-		msg = msg[:i]
-	}
-	return strings.TrimSpace(msg)
+	// yaml.v3 emits one detail per line; keeping only the first line turns
+	// useful errors into the unhelpful "unmarshal errors:" message.
+	return strings.Join(strings.Fields(msg), " ")
 }

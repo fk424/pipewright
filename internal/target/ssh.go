@@ -167,24 +167,37 @@ func (sshDialer) RunStream(ctx context.Context, addr string, cfg SSHConfig, cmd 
 		return nil, fmt.Errorf("%w", ErrUnreachable)
 	}
 
-	stdout, err := session.StdoutPipe()
-	if err != nil {
-		_ = session.Close()
-		_ = client.Close()
-		return nil, fmt.Errorf("%w", ErrUnreachable)
-	}
+	outputR, outputW := io.Pipe()
+	session.Stdout = outputW
+	session.Stderr = outputW
 
 	if err := session.Start(quoteArgs(cmd)); err != nil {
+		_ = outputW.Close()
 		_ = session.Close()
 		_ = client.Close()
 		return nil, fmt.Errorf("%w", ErrUnreachable)
 	}
 
 	rc := &streamReadCloser{
-		r:       stdout,
+		r:       outputR,
 		session: session,
 		client:  client,
+		result:  make(chan streamResult, 1),
 	}
+	go func() {
+		err := session.Wait()
+		code := 0
+		if err != nil {
+			var exited *ssh.ExitError
+			if errors.As(err, &exited) {
+				code = exited.ExitStatus()
+			} else {
+				code = -1
+			}
+		}
+		_ = outputW.Close()
+		rc.result <- streamResult{code: code, err: err}
+	}()
 
 	// ctx 取消时主动收尾(客户端断开 / 超时):杀远端进程并关 session/client,防泄漏挂死。
 	stop := make(chan struct{})
@@ -382,11 +395,31 @@ func (s *interactiveSession) Close() error {
 // streamReadCloser 把 SSH session 的 stdout 包成 ReadCloser,Close 时杀远端进程并关 session/client。
 // Close 幂等(防多次关 + ctx 协程与调用方并发关)。
 type streamReadCloser struct {
-	r       io.Reader
-	session *ssh.Session
-	client  *ssh.Client
-	stop    chan struct{}
-	once    sync.Once
+	r          io.Reader
+	session    *ssh.Session
+	client     *ssh.Client
+	stop       chan struct{}
+	once       sync.Once
+	result     chan streamResult
+	waitOnce   sync.Once
+	waitResult streamResult
+}
+
+type streamResult struct {
+	code int
+	err  error
+}
+
+func (s *streamReadCloser) Wait() (int, error) {
+	// Wait is intentionally idempotent: callers may wait during normal
+	// completion and cleanup may wait again after Close.
+	s.waitOnce.Do(func() {
+		s.waitResult = <-s.result
+	})
+	if s.waitResult.code >= 0 {
+		return s.waitResult.code, nil
+	}
+	return s.waitResult.code, s.waitResult.err
 }
 
 func (s *streamReadCloser) Read(p []byte) (int, error) { return s.r.Read(p) }
@@ -400,6 +433,9 @@ func (s *streamReadCloser) Close() error {
 		_ = s.session.Signal(ssh.SIGKILL)
 		_ = s.session.Close()
 		_ = s.client.Close()
+		if pipe, ok := s.r.(*io.PipeReader); ok {
+			_ = pipe.Close()
+		}
 	})
 	return nil
 }
