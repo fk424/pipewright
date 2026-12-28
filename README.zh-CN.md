@@ -273,7 +273,7 @@ PIPEWRIGHT_AUTH_ALLOW_HTTP_LOOPBACK=1 仅供隔离本地测试使用，允许明
 - **永不卡住运行的回退**:文件**缺失** → 回退到画布(UI)里已配置的流水线;文件存在但 **YAML 非法** → 同样回退到已存的画布配置。
 - **作用范围**:YAML 只管**流水线结构**(阶段 / 任务 / `needs` / DAG 编排);**变量与缓存、环境与凭据、触发规则**仍来自画布(UI)设置,**不写在 YAML 里**。
 - **schema** 与平台「从 YAML 导入」用的是同一套(`version` + `stages` → `jobs`,job 用嵌套 `script:` 块写 `image`/`commands`/`env`/`workdir`)。
-- **节点类型**(画布与 YAML 通用):`git_source`、`script`、`build_backend`、`build_frontend`、`build_image`、`push_image`、`deploy_ssh`、`deploy_frontend`、`health_check`、`notify`、`templated`、`custom`。
+- **节点类型**(画布与 YAML 通用):`git_source`、`script`、`write_file`、`build_backend`、`build_frontend`、`build_image`、`push_image`、`deploy_ssh`、`deploy_frontend`、`health_check`、`notify`、`templated`、`custom`。
 
 ```yaml
 version: 1
@@ -341,11 +341,11 @@ script:
       printf 'title=%s author=%s\n' "$CI_COMMIT_TITLE" "$CI_COMMIT_AUTHOR"
 ```
 
-自动 Git 上下文启用时，上述系统变量不能被同名用户变量覆盖。运行 ID 和时间在单次运行的各节点间保持一致；Git 元数据来自源码阶段确认的提交，重试仍按原 SHA 读取。后续工作区按已绑定的 SHA 检出；源码解析、持久化、元数据或检出校验失败会阻止下游运行，不在运行中转入兼容模式。
+`PIPEWRIGHT_*`、`CI_*`、`PIPELINE_ID`、`DATETIME`、`TIMESTAMP` 为系统保留名称，不能被同名用户变量覆盖。运行 ID 和时间在单次运行的各节点间保持一致；Git 元数据来自源码阶段确认的提交，重试仍按原 SHA 读取。后续工作区按已绑定的 SHA 检出；源码解析、持久化、元数据或检出校验失败会阻止下游运行，不在运行中转入兼容模式。
 
 执行前按展开后的图判断资格，重试按冻结图判断：有且仅有一个源码阶段、只包含一个 `git_source`，源码阶段无前置依赖、审批、允许失败、旁挂服务或 post，其他阶段均直接或间接依赖源码阶段；所有阶段未配置 `needs` 时沿用原有顺序依赖。其他图进入 **Git 上下文兼容模式**，保留原 DAG 的审批、post/services、多 job、源码矩阵和独立分支等行为，在执行计划记录成功后提示一次；这些图不提供自动 Git 上下文及其新增变量契约，不切换运行器或修改依赖图。两种模式均保留 Kubernetes 准备、审批和重试授权快照。旧版 legacy 固定流程不提供此新增变量契约。远程 runner 的 post 和输出变量回采仍受现有能力限制。
 
-变量由脚本容器的 Shell 展开，并非任意 YAML 字段的模板替换；`push_image` 的 `${COMMIT_SHA}` 仍是原有 tag 字段专用模板。PAC 当前先按分支读取 YAML、再由源码节点确认提交，分支变化时二者不保证同一提交。节点级 `script.env` 目前虽可解析，但当前脚本执行器尚未读取该配置；请通过平台变量或脚本赋值，不要依赖其注入。
+变量以无前缀的普通进程环境变量（`KEY=VALUE`）注入，同时保留原有带来源前缀的兼容别名（`PW_PROJ_VAR_*`、`PW_ENV_VAR_*`、`PW_PARAM_*`，凭据别名值为 `[REDACTED]` 并附带 `*_SECRET_*` 标记）；环境/凭据变量覆盖同名项目变量，节点 env（矩阵变量与 `script.env`，`script.env` 优先）优先级更高，凭据库引用在执行时解析。变量由脚本容器的 Shell 展开，并非任意 YAML 字段的模板替换；部署节点不会自动生成运行时环境文件，需要时由脚本节点生成并通过 `dist` 部署文件打包上传。`push_image` 的 `${COMMIT_SHA}` 仍是原有 tag 字段专用模板。PAC 当前先按分支读取 YAML、再由源码节点确认提交，分支变化时二者不保证同一提交。
 
 ## 技术栈
 

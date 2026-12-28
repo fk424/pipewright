@@ -16,6 +16,7 @@ import { useToast } from '../../composables/useToast'
 import AppSelect from '../ui/AppSelect.vue'
 import CopyTextDialog from './CopyTextDialog.vue'
 import { copyText } from '../../utils/clipboard'
+import { useEscapeKey } from '../../composables/useEscapeKey'
 
 const props = defineProps<{
   serverId: string
@@ -185,10 +186,26 @@ watch([permission.allowed,()=>permissions.activeTeam,()=>session.user,tailN, () 
 }, { immediate: true,flush:'sync' })
 
 onBeforeUnmount(stopStream)
+
+// ─── 点空白关闭(仅抽屉保留) ──────────────────────────────────────────────────
+// 用 pointer down+up 配对判断「点空白」,避免「按下在抽屉内 → 拖到空白处松开」被误判。
+let backdropPointerId: number | null = null
+function onBackdropDown(event: PointerEvent): void {
+  if (event.button === 0 && event.target === event.currentTarget) {
+    backdropPointerId = event.pointerId
+  }
+}
+function onBackdropUp(event: PointerEvent): void {
+  if (event.pointerId !== backdropPointerId) return
+  backdropPointerId = null
+  if (event.button === 0 && event.target === event.currentTarget) emit('close')
+}
+
+useEscapeKey(() => emit('close'))
 </script>
 
 <template>
-  <div class="drawer-scrim" @click.self="emit('close')">
+  <div class="drawer-scrim" @pointerdown="onBackdropDown" @pointerup="onBackdropUp" @pointercancel="backdropPointerId = null">
     <aside class="drawer" role="dialog" :aria-label="t('opsContainer.logs.dialogAria')">
       <header class="drawer__head">
         <div class="drawer__title">

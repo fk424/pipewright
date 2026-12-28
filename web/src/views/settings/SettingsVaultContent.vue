@@ -21,6 +21,7 @@ import PermissionGate from "../../components/PermissionGate.vue";
 import { usePermission } from "../../composables/usePermission";
 import { useResourcePermissionQueries } from "../../composables/useResourcePermissionQueries";
 import { useIdentityRequestScope } from "../../composables/useAuthorizedRequestScope";
+import { useEscapeKey } from "../../composables/useEscapeKey";
 import { usePermissionStore } from "../../stores/permissions";
 import { useSessionStore } from "../../stores/session";
 import KubeCredentials from "../../components/kubernetes/KubeCredentials.vue";
@@ -288,6 +289,8 @@ const typeLabels = computed<Record<CredentialType, string>>(() => ({
   ssh_key: t("settingsVault.typeSshKey"),
   ssh_password: t("settingsVault.typeSshPassword"),
   registry: t("settingsVault.typeRegistry"),
+  dns_token: t("settingsVault.typeDnsToken"),
+  generic_secret: t("settingsVault.typeGenericSecret"),
 }));
 
 const idleCount = computed(
@@ -499,6 +502,12 @@ function closeDeleteModal(): void {
   deleteModalOpen.value = false;
   deletingCredential.value = null;
 }
+
+useEscapeKey(() => {
+  if (modalOpen.value) closeModal()
+  else if (deleteModalOpen.value) closeDeleteModal()
+  else if (reconnecting.value) closeReconnect()
+})
 
 async function confirmDelete(): Promise<void> {
   if (
@@ -1068,8 +1077,6 @@ watch(
           : t('settingsVault.editCredential')
       "
       aria-modal="true"
-      @keydown.esc="closeModal"
-      @click.self="closeModal"
     >
       <div class="modal">
         <!-- Modal header -->
@@ -1189,6 +1196,8 @@ watch(
                   'ssh_key',
                   'ssh_password',
                   'registry',
+                  'dns_token',
+                  'generic_secret',
                 ] as CredentialType[]"
                 :key="opt"
                 type="button"
@@ -1445,8 +1454,6 @@ watch(
       role="dialog"
       :aria-label="t('settingsVault.deleteConfirmAria')"
       aria-modal="true"
-      @keydown.esc="closeDeleteModal"
-      @click.self="closeDeleteModal"
     >
       <div class="modal modal--sm">
         <div class="modal-head">
@@ -1556,8 +1563,6 @@ watch(
       aria-modal="true"
       :aria-label="t('settingsVault.oauthReconnect')"
       tabindex="-1"
-      @click.self="closeReconnect"
-      @keydown.esc="closeReconnect"
     >
       <div class="modal modal--sm">
         <div class="modal-head">
@@ -2330,7 +2335,7 @@ watch(
 
 .modal {
   width: 100%;
-  max-width: 520px;
+  max-width: 580px;
   background: var(--color-card);
   border: 1px solid var(--color-border-strong);
   border-radius: var(--rounded-xl);

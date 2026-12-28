@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import {useIdentityRequestScope} from '../composables/useAuthorizedRequestScope'
+import {useEscapeKey} from '../composables/useEscapeKey'
 import {useResourcePermissionQueries} from '../composables/useResourcePermissionQueries'
 import {usePermission} from '../composables/usePermission'
 import {usePermissionStore} from '../stores/permissions'
@@ -329,6 +330,8 @@ function closeTriggerModal(): void {
   if (triggerSubmitting.value) return;
   triggerModalOpen.value = false;
 }
+
+useEscapeKey(closeTriggerModal)
 
 function onProjectSelect(): void {
   triggerProjectError.value = "";
@@ -922,8 +925,6 @@ watch(
       role="dialog"
       :aria-label="t('runs.modalAria')"
       aria-modal="true"
-      @keydown.esc="closeTriggerModal"
-      @click.self="closeTriggerModal"
     >
       <div class="modal modal--sm">
         <!-- Header -->

@@ -21,6 +21,7 @@ import {
 } from '../api/triggers'
 import { HttpError } from '../api/http'
 import {useAuthorizedRequestScope} from '../composables/useAuthorizedRequestScope'
+import {useEscapeKey} from '../composables/useEscapeKey'
 import {usePermission} from '../composables/usePermission'
 import PermissionGate from './PermissionGate.vue'
 import { configRevisionOf } from '../api/configRevision'
@@ -188,6 +189,9 @@ function closeResetModal(): void {
   if (resetSubmitting.value) return
   invalidateReset()
 }
+
+useEscapeKey(closeResetModal)
+
 
 async function confirmReset(event: Event): Promise<void> {
   const control = event.currentTarget as HTMLElement | null
@@ -723,7 +727,7 @@ const displayWebhookUrl = computed(() => {
 
   <!-- ═══ Reset secret modal ══════════════════════════════════════════════════ -->
   <Teleport to="body">
-    <div v-if="resetModalOpen" :key="resetGeneration" class="modal-scrim" role="dialog" :aria-label="t('projectPanels.triggers.resetModalAria')" aria-modal="true" @keydown.esc="closeResetModal" @click.self="closeResetModal">
+    <div v-if="resetModalOpen" :key="resetGeneration" class="modal-scrim" role="dialog" :aria-label="t('projectPanels.triggers.resetModalAria')" aria-modal="true">
       <div class="modal">
         <div class="modal-head">
           <div class="modal-icon modal-icon--warn" aria-hidden="true">

@@ -3,14 +3,17 @@ package build
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/huangchengsir/pipewright/internal/pipeline"
 	"github.com/huangchengsir/pipewright/internal/runretry"
+	"github.com/huangchengsir/pipewright/internal/target"
 )
 
 // shellDriver 是默认 Driver:shell 到探测出的容器 CLI(bin),所有命令经 Commander 以 array 执行。
@@ -28,9 +31,17 @@ type shellDriver struct {
 	serviceContainers          sync.Map // logical name -> exact CID created by this driver
 	serviceNetworks            sync.Map // logical name -> exact network ID created by this driver
 	serviceEvidence            sync.Map // logical name -> private resource receipt
+	dockerHost                 func() string
 }
 
 func (d *shellDriver) Binary() string { return d.bin }
+
+func (d *shellDriver) command() Commander {
+	if d.bin != "docker" || d.dockerHost == nil {
+		return d.cmdr
+	}
+	return dockerHostCommander{inner: d.cmdr, host: strings.TrimSpace(d.dockerHost())}
+}
 
 // emitCmd 把「将执行的命令」作为一行 stdout 日志回显(便于审计/AI 诊断),但**只回显安全部分**:
 // 调用方传入的 display 已剥离 secret 值(只留 key)。
@@ -39,6 +50,17 @@ func emitCmd(onLine func(stream, line string), bin string, display []string) {
 		return
 	}
 	onLine("stdout", "$ "+bin+" "+strings.Join(display, " "))
+}
+
+// displayArg keeps the command echo concise when a container command includes
+// a multi-line shell script. The script's own trace output still shows each
+// executed command line.
+func displayArg(arg string) string {
+	if !strings.Contains(arg, "\n") {
+		return arg
+	}
+	lines := strings.Count(strings.TrimSuffix(arg, "\n"), "\n") + 1
+	return "<" + strconv.Itoa(lines) + "-line script>"
 }
 
 func (d *shellDriver) Build(ctx context.Context, contextDir, dockerfile, localTag string, buildArgs, secretArgs []string, onLine func(stream, line string)) (int, error) {
@@ -69,10 +91,10 @@ func (d *shellDriver) Build(ctx context.Context, contextDir, dockerfile, localTa
 		args = append([]string{"BUILDX_NO_DEFAULT_ATTESTATIONS=1", d.bin}, args...)
 		display = append([]string{"BUILDX_NO_DEFAULT_ATTESTATIONS=1", d.bin}, display...)
 		emitCmd(onLine, "env", display)
-		return d.cmdr.Stream(ctx, "env", args, "", onLine)
+		return d.command().Stream(ctx, "env", args, "", onLine)
 	}
 	emitCmd(onLine, d.bin, display)
-	return d.cmdr.Stream(ctx, d.bin, args, "", onLine)
+	return d.command().Stream(ctx, d.bin, args, "", onLine)
 }
 
 func (d *shellDriver) RunToolchain(ctx context.Context, image, hostDir, workdir string, env []string, cmd []string, res pipeline.Resource, opts ToolchainRunOptions, onLine func(stream, line string)) (int, error) {
@@ -98,9 +120,9 @@ func (d *shellDriver) RunToolchain(ctx context.Context, image, hostDir, workdir 
 		args = append(args, "--network", net)
 		display = append(display, "--network", net)
 	}
-	for _, kv := range env {
-		args = append(args, "-e", kv)
-		display = append(display, "-e", maskKV(kv)) // 环境变量可能含 secret:回显只列 key
+	args, display, envCleanup := d.appendContainerEnv(ctx, args, display, env)
+	if envCleanup != nil {
+		defer envCleanup()
 	}
 	if opts.ClearEntrypoint {
 		args = append(args, "--entrypoint=")
@@ -109,7 +131,9 @@ func (d *shellDriver) RunToolchain(ctx context.Context, image, hostDir, workdir 
 	args = append(args, image)
 	args = append(args, cmd...)
 	display = append(display, image)
-	display = append(display, cmd...)
+	for _, arg := range cmd {
+		display = append(display, displayArg(arg))
+	}
 
 	// Normal remote stages may carry an execution context for reporting, but
 	// resource ownership is only valid when a retry node is bound as well.
@@ -119,27 +143,68 @@ func (d *shellDriver) RunToolchain(ctx context.Context, image, hostDir, workdir 
 			return d.runOwnedToolchain(ctx, args, display, onLine)
 		}
 	}
+	// Name the container so cancellation can remove the actual workload. Killing
+	// the local docker CLI or the SSH stream only ends the client; with --rm the
+	// container would keep running until the process inside it exits.
+	name := "pipewright-build-" + uuid.NewString()
+	args = append([]string{args[0], "--name", name}, args[1:]...)
+	display = append([]string{display[0], "--name", name}, display[1:]...)
 	emitCmd(onLine, d.bin, display)
-	return d.cmdr.Stream(ctx, d.bin, args, "", onLine)
+	code, err := d.command().Stream(ctx, d.bin, args, "", onLine)
+	if ctx.Err() != nil {
+		if cleanupErr := d.removeToolchainContainer(ctx, name, onLine); cleanupErr != nil {
+			return -1, errors.Join(ctx.Err(), cleanupErr)
+		}
+		return -1, ctx.Err()
+	}
+	if !knownCLIExit(ctx, code, err) && !target.IsNotStarted(err) {
+		if cleanupErr := d.removeToolchainContainer(ctx, name, onLine); cleanupErr != nil {
+			return code, errors.Join(err, cleanupErr)
+		}
+	}
+	return code, err
+}
+
+var errToolchainCleanup = errors.New("build: canceled toolchain container cleanup failed")
+
+// removeToolchainContainer stops and removes a named toolchain container after
+// cancellation or a lost client/transport. It deliberately ignores the canceled
+// parent context and uses a bounded independent timeout.
+func (d *shellDriver) removeToolchainContainer(ctx context.Context, name string, onLine func(string, string)) error {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
+	defer cancel()
+	for attempt := 0; attempt < 2; attempt++ {
+		_, stderr, code, err := d.command().Run(cleanup, d.bin, []string{"rm", "-f", name}, "")
+		if (err == nil && code == 0) || serviceMissing("container", name, stderr) {
+			return nil
+		}
+		if cleanup.Err() != nil {
+			break
+		}
+	}
+	if onLine != nil {
+		onLine("stderr", "build: canceled toolchain container cleanup failed; container may remain")
+	}
+	return errToolchainCleanup
 }
 
 func (d *shellDriver) Tag(ctx context.Context, localTag, remoteTag string, onLine func(stream, line string)) (int, error) {
 	args := []string{"tag", localTag, remoteTag}
 	emitCmd(onLine, d.bin, args)
-	return d.cmdr.Stream(ctx, d.bin, args, "", onLine)
+	return d.command().Stream(ctx, d.bin, args, "", onLine)
 }
 
 func (d *shellDriver) Login(ctx context.Context, registryURL, username, password string, onLine func(stream, line string)) (int, error) {
 	// 口令经 stdin(--password-stdin),**绝不**进 argv/日志。回显里也不含 -p/口令。
 	args := []string{"login", registryURL, "-u", username, "--password-stdin"}
 	emitCmd(onLine, d.bin, args)
-	return d.cmdr.Stream(ctx, d.bin, args, password, onLine)
+	return d.command().Stream(ctx, d.bin, args, password, onLine)
 }
 
 func (d *shellDriver) Push(ctx context.Context, remoteTag string, onLine func(stream, line string)) (int, error) {
 	args := []string{"push", remoteTag}
 	emitCmd(onLine, d.bin, args)
-	return d.cmdr.Stream(ctx, d.bin, args, "", onLine)
+	return d.command().Stream(ctx, d.bin, args, "", onLine)
 }
 
 // InspectImage 取镜像 digest 与字节大小,经 `inspect --format '{{json ...}}'`(参数化,不拼 shell)。
@@ -147,7 +212,7 @@ func (d *shellDriver) Push(ctx context.Context, remoteTag string, onLine func(st
 func (d *shellDriver) InspectImage(ctx context.Context, ref string) (string, int64, error) {
 	// 取 RepoDigests(推送后才有)+ Id + Size 的 JSON。
 	args := []string{"inspect", "--format", "{{json .}}", ref}
-	stdout, _, code, err := d.cmdr.Run(ctx, d.bin, args, "")
+	stdout, _, code, err := d.command().Run(ctx, d.bin, args, "")
 	if code != 0 || strings.TrimSpace(stdout) == "" {
 		return "", 0, nil // 不致命:产物仍 emit,metadata 退化
 	}

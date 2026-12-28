@@ -26,9 +26,10 @@ func (b *Builder) runRemoteStageCheckpoint(ctx context.Context, stage pipeline.S
 	defer func() {
 		// Close every stage boundary even when a remote command fails; a failed
 		// producer must never be mistaken for a reusable successful checkpoint.
-		for _, key := range []string{"jobs_done", "cleanup", "barrier"} {
+		for _, key := range []string{"jobs_done", "barrier"} {
 			n, e := beginControl(context.WithoutCancel(ctx), ex, stage.ID, key)
 			if e != nil {
+				_ = rep.Log(context.WithoutCancel(ctx), streamStderr, fmt.Sprintf("检查点阶段收尾失败：control=%s begin: %v", key, e))
 				stageErr = errors.Join(stageErr, e)
 				continue
 			}
@@ -36,7 +37,32 @@ func (b *Builder) runRemoteStageCheckpoint(ctx context.Context, stage pipeline.S
 			if stageErr != nil {
 				status = run.StepFailed
 			}
-			stageErr = errors.Join(stageErr, finishControl(ctx, ex, n, status, "none", rep))
+			if e := finishControl(ctx, ex, n, status, "none", rep); e != nil {
+				_ = rep.Log(context.WithoutCancel(ctx), streamStderr, fmt.Sprintf("检查点阶段收尾失败：control=%s finish: %v", key, e))
+				stageErr = errors.Join(stageErr, e)
+			}
+		}
+		// The cleanup control records cleanup verification, not whether the
+		// business job succeeded. Canceling or failing a remote job used to set
+		// this node to failed/drained=0, leaving a durable cleanup_unknown hold
+		// even after the run workspace was deleted. Only an explicitly
+		// unverified resource cleanup may keep the control undrained.
+		n, e := beginControl(context.WithoutCancel(ctx), ex, stage.ID, "cleanup")
+		if e != nil {
+			_ = rep.Log(context.WithoutCancel(ctx), streamStderr, fmt.Sprintf("检查点阶段清理失败：control=cleanup begin: %v", e))
+			stageErr = errors.Join(stageErr, e)
+			return
+		}
+		status, external := run.StepSuccess, "none"
+		if errors.Is(stageErr, errToolchainCleanup) {
+			status, external = "outcome_unknown", "unknown"
+		}
+		if e := finishControl(ctx, ex, n, status, external, rep); e != nil {
+			_ = rep.Log(context.WithoutCancel(ctx), streamStderr, fmt.Sprintf("检查点阶段清理失败：control=cleanup finish: %v", e))
+			stageErr = errors.Join(stageErr, e)
+		}
+		if stageErr != nil {
+			_ = rep.Log(context.WithoutCancel(ctx), streamStderr, "远程阶段最终失败（业务 job 可能已成功）："+stageErr.Error())
 		}
 	}()
 	stageErr = execute(track)

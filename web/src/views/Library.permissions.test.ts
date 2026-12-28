@@ -6,7 +6,7 @@ import {usePermissionStore} from '../stores/permissions'
 import {access} from '../api/access'
 import {listTemplates,deleteTemplate} from '../api/templates'
 import {listVariableGroups,updateVariableGroup,createVariableGroup,deleteVariableGroup} from '../api/variableGroups'
-import {listCustomNodes,updateCustomNode,deleteCustomNode} from '../api/customNodes'
+import {listCustomNodes,createCustomNode,updateCustomNode,deleteCustomNode} from '../api/customNodes'
 import {listCredentials} from '../api/credentials'
 import Library from './Library.vue'
 const routePush = vi.hoisted(() => vi.fn())
@@ -15,7 +15,7 @@ vi.mock('naive-ui',()=>({useMessage:()=>({success:vi.fn(),error:vi.fn()})}))
 vi.mock('../api/access',()=>({access:{decisions:vi.fn()}}))
 vi.mock('../api/templates',()=>({listTemplates:vi.fn(),deleteTemplate:vi.fn()}))
 vi.mock('../api/variableGroups',()=>({listVariableGroups:vi.fn(),createVariableGroup:vi.fn(),updateVariableGroup:vi.fn(),deleteVariableGroup:vi.fn()}))
-vi.mock('../api/customNodes',()=>({listCustomNodes:vi.fn(),updateCustomNode:vi.fn(),deleteCustomNode:vi.fn()}))
+vi.mock('../api/customNodes',()=>({listCustomNodes:vi.fn(),createCustomNode:vi.fn(),updateCustomNode:vi.fn(),deleteCustomNode:vi.fn()}))
 vi.mock('../api/credentials',()=>({listCredentials:vi.fn()}))
 let wrappers:ReturnType<typeof mount>[]=[]
 let allowed=new Set<string>()
@@ -118,7 +118,7 @@ it.each(['group','node'] as const)('rechecks the %s row removal after the confir
   expect(w.find(type === 'group' ? '.vg-card' : '.cn-card').exists()).toBe(true)
 })
 
-it.each(['header','empty'] as const)('opens the authorized custom node studio from its %s entry', async entry => {
+  it.each(['header','empty'] as const)('opens the authorized custom node type picker from its %s entry', async entry => {
   allowed.add('custom_node.create:')
   if (entry === 'header') vi.mocked(listCustomNodes).mockResolvedValue([node('n')])
   const w = render()
@@ -126,8 +126,106 @@ it.each(['header','empty'] as const)('opens the authorized custom node studio fr
   await w.findAll('.seg-item')[2]!.trigger('click')
   await flushPromises()
   await w.get(entry === 'header' ? '.page-header .btn-primary' : '.empty-state .btn-primary').trigger('click')
+  expect(w.get('#cn-create-type').element).toBeTruthy()
+  const optionValues = Array.from((w.get('#cn-create-type').element as HTMLSelectElement).options).map((option) => option.value)
+  expect(optionValues).not.toContain('remote_script')
+  await w.get('.modal-foot .btn-primary').trigger('click')
   expect(routePush).toHaveBeenCalledExactlyOnceWith({name:'studio-create'})
   expect(updateCustomNode).not.toHaveBeenCalled()
+})
+
+it('creates and then edits a deploy_ssh custom node without entering the script Studio', async () => {
+  allowed.add('custom_node.create:')
+  allowed.add('custom_node.edit:n')
+  const w = render()
+  await flushPromises()
+  await w.findAll('.seg-item')[2]!.trigger('click')
+  await w.get('.page-header .btn-primary').trigger('click')
+  await w.get('#cn-create-type').setValue('deploy_ssh')
+  await w.get('.modal-foot .btn-primary').trigger('click')
+  await w.get('#cn-name').setValue('Compose deployment')
+  await w.get('#cn-config-artifactType').setValue('dist')
+  await w.get('#cn-config-restartCommand').setValue('docker compose up -d')
+  await w.get('.modal .btn-primary').trigger('click')
+  await flushPromises()
+  expect(createCustomNode).toHaveBeenCalledWith(expect.objectContaining({
+    name: 'Compose deployment', nodeType: 'deploy_ssh', config: {artifactType:'dist', restartCommand: 'docker compose up -d'},
+  }), fixedTeam())
+  expect(routePush).not.toHaveBeenCalled()
+  vi.mocked(listCustomNodes).mockResolvedValue([{...node('n', 'deploy_ssh'), name:'Compose deployment', config:{restartCommand:'docker compose up -d'}}])
+  await w.findAll('.seg-item')[0]!.trigger('click')
+  await w.findAll('.seg-item')[2]!.trigger('click')
+  await flushPromises()
+  await w.get('.cn-card .btn-secondary').trigger('click')
+  expect((w.get('#cn-config-restartCommand').element as HTMLTextAreaElement).value).toBe('docker compose up -d')
+  await w.get('#cn-config-restartCommand').setValue('docker compose up -d --pull always')
+  await w.get('.modal .btn-primary').trigger('click')
+  await flushPromises()
+  expect(updateCustomNode).toHaveBeenCalledWith('n', expect.objectContaining({config:{restartCommand:'docker compose up -d --pull always'}}), fixedTeam())
+})
+
+it('preserves JSON-shaped strings while editing a deploy artifact selector', async () => {
+  allowed.add('custom_node.edit:n')
+  const source = '{"stageId":"prepare","jobId":"files","declarationIndex":0}'
+  vi.mocked(listCustomNodes).mockResolvedValue([{...node('n', 'deploy_ssh'), config:{artifactSource:source}}])
+  const w = render()
+  await flushPromises()
+  await w.findAll('.seg-item')[2]!.trigger('click')
+  await w.get('.cn-card .btn-secondary').trigger('click')
+  await w.get('.modal .btn-primary').trigger('click')
+  await flushPromises()
+  expect(updateCustomNode).toHaveBeenCalledWith('n', expect.objectContaining({config:{artifactSource:source}}), fixedTeam())
+})
+
+it('edits typed script fields while preserving unknown configuration', async () => {
+  allowed.add('custom_node.edit:n')
+  vi.mocked(listCustomNodes).mockResolvedValue([{...node('n'), config:{image:'node:20', commands:'npm ci', extension:{keep:true}}}])
+  const w=render()
+  await flushPromises()
+  await w.findAll('.seg-item')[2]!.trigger('click')
+  await w.get('.cn-card .btn-secondary').trigger('click')
+  expect((w.get('#cn-config-image').element as HTMLInputElement).value).toBe('node:20')
+  await w.get('#cn-config-commands').setValue('npm run build')
+  await w.get('.modal .btn-primary').trigger('click')
+  await flushPromises()
+  expect(updateCustomNode).toHaveBeenCalledWith('n',expect.objectContaining({config:{image:'node:20',commands:'npm run build',extension:{keep:true}}}),fixedTeam())
+})
+
+it('shows configured fields for kubernetes', async () => {
+  allowed.add('custom_node.create:')
+  const w=render()
+  await flushPromises()
+  await w.findAll('.seg-item')[2]!.trigger('click')
+  await w.get('.page-header .btn-primary').trigger('click')
+  await w.get('#cn-create-type').setValue('deploy_kubernetes')
+  await w.get('.modal-foot .btn-primary').trigger('click')
+  expect(w.find('#cn-config-namespace').exists()).toBe(true)
+  await w.get('.modal-close').trigger('click')
+})
+
+it('allows a custom job type not present in the built-in picker', async () => {
+  allowed.add('custom_node.create:')
+  const w = render()
+  await flushPromises()
+  await w.findAll('.seg-item')[2]!.trigger('click')
+  await w.get('.page-header .btn-primary').trigger('click')
+  await w.get('#cn-create-type').setValue('__other__')
+  expect(w.get('.modal-foot .btn-primary').attributes('disabled')).toBeDefined()
+  await w.get('#cn-other-type').setValue('my_task')
+  await w.get('.modal-foot .btn-primary').trigger('click')
+  await w.get('#cn-name').setValue('My task')
+  await w.get('.modal .btn-primary').trigger('click')
+  await flushPromises()
+  expect(createCustomNode).toHaveBeenCalledWith(expect.objectContaining({nodeType:'my_task',config:{}}), fixedTeam())
+})
+
+it('does not expose custom node creation without the create grant', async () => {
+  const w = render()
+  await flushPromises()
+  await w.findAll('.seg-item')[2]!.trigger('click')
+  expect(w.find('.page-header .btn-primary').exists()).toBe(false)
+  expect(w.find('.empty-state .btn-primary').exists()).toBe(false)
+  expect(createCustomNode).not.toHaveBeenCalled()
 })
 
 it('routes a permitted studio row to its exact original resource ID', async () => {
@@ -196,7 +294,7 @@ it.each(['group','node'] as const)('adds and removes local %s editor rows and cl
 })
 
 it.each([
-  ['group','backdrop'], ['node','backdrop'], ['node','cancel'],
+  ['group','cancel'], ['node','cancel'],
 ] as const)('closes the %s draft via %s without submitting', async (type, path) => {
   allowed.add('variable_group.edit:g')
   allowed.add('custom_node.edit:n')
@@ -205,7 +303,7 @@ it.each([
   await flushPromises()
   await w.get(type === 'group' ? '.vg-card .btn-secondary' : '.cn-card .btn-secondary').trigger('click')
   await flushPromises()
-  await w.get(path === 'backdrop' ? '.modal-scrim' : '.modal-foot button.btn-secondary').trigger('click')
+  await w.get('.modal-foot button.btn-secondary').trigger('click')
   expect(w.find('.modal').exists()).toBe(false)
   expect(updateVariableGroup).not.toHaveBeenCalled()
   expect(updateCustomNode).not.toHaveBeenCalled()

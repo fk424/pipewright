@@ -35,6 +35,7 @@ import { useSessionStore } from "../../stores/session";
 import { usePermissionStore } from "../../stores/permissions";
 import { HttpError } from "../../api/http";
 import { useToast } from "../../composables/useToast";
+import { useEscapeKey } from "../../composables/useEscapeKey";
 
 const { t } = useI18n();
 const toast = useToast();
@@ -278,6 +279,11 @@ function closeDelete(): void {
   deleteOpen.value = false;
   deleting.value = null;
 }
+
+useEscapeKey(() => {
+  if (modalOpen.value) closeModal()
+  else if (deleteOpen.value) closeDelete()
+})
 async function confirmDelete(): Promise<void> {
   if (!active()) return;
   if (!deleting.value) return;
@@ -427,8 +433,6 @@ async function confirmDelete(): Promise<void> {
       role="dialog"
       :aria-label="t('dnsProviders.addTitle')"
       aria-modal="true"
-      @keydown.esc="closeModal"
-      @click.self="closeModal"
     >
       <div class="modal">
         <div class="modal-head">
@@ -584,8 +588,6 @@ async function confirmDelete(): Promise<void> {
       role="dialog"
       :aria-label="t('dnsProviders.deleteConfirmTitle')"
       aria-modal="true"
-      @keydown.esc="closeDelete"
-      @click.self="closeDelete"
     >
       <div class="modal modal--sm">
         <div class="modal-head">

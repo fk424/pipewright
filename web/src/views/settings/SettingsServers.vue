@@ -26,6 +26,7 @@ import ServiceLogViewer from '../../components/ops/ServiceLogViewer.vue'
 import ServiceOpsPanel from '../../components/ops/ServiceOpsPanel.vue'
 import ContainerAiPanel from '../../components/ops/ContainerAiPanel.vue'
 import ServerExecutionAssignment from '../../components/ops/ServerExecutionAssignment.vue'
+import { useEscapeKey } from '../../composables/useEscapeKey'
 
 const session=useSessionStore(),permissions=usePermissionStore()
 const createQuery={action:"server.create",resourceId:"",create:true}
@@ -148,6 +149,13 @@ function closeOpsModal(): void {
   opsModalOpen.value = false
   opsServer.value = null
 }
+
+useEscapeKey(() => {
+  if (modalOpen.value) closeModal()
+  else if (deleteModalOpen.value) closeDeleteModal()
+  else if (logsModalOpen.value) closeLogsModal()
+  else if (opsModalOpen.value) closeOpsModal()
+})
 
 // ─── container terminal (Story 6-4, FR-18) ───────────────────────────────────
 // 升级为独立全屏「AI 运维终端」页(左终端 / 右 AI 助手),替代旧内联弹窗。
@@ -496,7 +504,7 @@ async function handleTest(s: Server): Promise<void> {
 
     <Teleport to="body">
     <!-- ─── add / edit modal ──────────────────────────────────────────────────── -->
-    <div v-if="modalOpen && (modalMode==='add'?permissions.allowed(permissions.activeTeam,createQuery):permits('server.edit',editingId??''))" class="modal-backdrop settings-dialog" @click.self="closeModal">
+    <div v-if="modalOpen && (modalMode==='add'?permissions.allowed(permissions.activeTeam,createQuery):permits('server.edit',editingId??''))" class="modal-backdrop settings-dialog">
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="server-modal-title">
         <h3 id="server-modal-title" class="modal-title">
           {{ modalMode === 'add' ? t('settingsServers.addServer') : t('settingsServers.editServer') }}
@@ -548,7 +556,7 @@ async function handleTest(s: Server): Promise<void> {
     </div>
 
     <!-- ─── delete confirm modal ──────────────────────────────────────────────── -->
-    <div v-if="deleteModalOpen && deletingServer && permits('server.delete',deletingServer.id)" class="modal-backdrop settings-dialog" @click.self="closeDeleteModal">
+    <div v-if="deleteModalOpen && deletingServer && permits('server.delete',deletingServer.id)" class="modal-backdrop settings-dialog">
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="server-del-title">
         <h3 id="server-del-title" class="modal-title">{{ t('settingsServers.deleteServer') }}</h3>
         <div v-if="deleteBanner" class="banner banner--error" role="alert">{{ deleteBanner }}</div>
@@ -567,7 +575,7 @@ async function handleTest(s: Server): Promise<void> {
     </div>
 
     <!-- ─── service logs modal (Story 6-2, FR-16) ─────────────────────────────── -->
-    <div v-if="logsModalOpen && logsServer && executable(logsServer)" class="modal-backdrop settings-dialog" @click.self="closeLogsModal">
+    <div v-if="logsModalOpen && logsServer && executable(logsServer)" class="modal-backdrop settings-dialog">
       <div class="modal modal--wide" role="dialog" aria-modal="true" aria-labelledby="server-logs-title">
         <div class="logs-modal-head">
           <h3 id="server-logs-title" class="modal-title">
@@ -587,7 +595,7 @@ async function handleTest(s: Server): Promise<void> {
     </div>
 
     <!-- ─── service operations modal (Story 6-3, FR-17) ───────────────────────── -->
-    <div v-if="opsModalOpen && opsServer && executable(opsServer)" class="modal-backdrop settings-dialog" @click.self="closeOpsModal">
+    <div v-if="opsModalOpen && opsServer && executable(opsServer)" class="modal-backdrop settings-dialog">
       <div class="modal" role="dialog" aria-modal="true" aria-labelledby="server-ops-title">
         <div class="logs-modal-head">
           <h3 id="server-ops-title" class="modal-title">

@@ -136,9 +136,7 @@ it('displays only the actual connection test and AI controls allowed for the exa
 
 it.each([
   ['settingsServers.logs','server-logs-title','close'],
-  ['settingsServers.logs','server-logs-title','backdrop'],
   ['settingsServers.serviceOps','server-ops-title','close'],
-  ['settingsServers.serviceOps','server-ops-title','backdrop'],
 ] as const)('opens the exact scoped %s and dismisses it using %s %s', async (label, title, dismissal) => {
   allowed.add('server.use:s')
   allowed.add('credential.use:c')
@@ -158,9 +156,8 @@ it.each([
 
 it.each([
   ['settingsServers.addServer','server-modal-title','cancel'],
-  ['settingsServers.edit','server-modal-title','backdrop'],
+  ['settingsServers.edit','server-modal-title','cancel'],
   ['settingsServers.delete','server-del-title','cancel'],
-  ['settingsServers.delete','server-del-title','backdrop'],
 ] as const)('dismisses the rendered %s dialog with %s %s without writes', async (label, title, dismissal) => {
   allowed.add('server.create:')
   allowed.add('server.edit:s')

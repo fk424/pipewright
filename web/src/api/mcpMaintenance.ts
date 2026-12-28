@@ -23,6 +23,9 @@ export function getMCPConfigMaintenance(options?: HttpOptions): Promise<MCPConfi
 export function recoverMCPConfigActivity(input: { activityId: string; expectedDigest: string; evidenceId: string }, options?: HttpOptions): Promise<unknown> {
   return http.post('/api/mcp/config-maintenance/recover', input, options)
 }
+export function confirmMCPRemoteCleanup(input: { activityId: string; expectedDigest: string; confirmation: 'RELEASE_REMOTE_CLEANUP' }, options?: HttpOptions): Promise<unknown> {
+  return http.post('/api/mcp/config-maintenance/confirm-remote-cleanup', input, options)
+}
 
 export interface MCPConfigOperationResult {
   operationId: string

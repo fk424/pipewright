@@ -9,9 +9,63 @@ import {
   groupedJobTypes,
   schemaKeys,
   splitConfig,
+  isScriptClassType,
 } from './jobConfigSchema'
 
 describe('jobConfigSchema', () => {
+  it('keeps the script image optional so empty values resolve to the project default image', () => {
+    const fields = JOB_TYPE_SPECS.script.fields
+    expect(fields.map(field => field.key)).not.toContain('__executionMode')
+    const image = fields.find(field => field.key === 'image')!
+    expect(image.required).toBeUndefined()
+    expect(image.when).toBeUndefined()
+    expect(PICKABLE_TYPES).not.toContain('remote_script')
+  })
+  it('exposes write_file as a pickable non-script type with a switchable content source and expansion control', () => {
+    expect(PICKABLE_TYPES).toContain('write_file')
+    expect(JOB_TYPE_OPTIONS.map((option) => option.value)).toContain('write_file')
+    expect(JOB_TYPE_SPECS.write_file.fields.map((field) => field.key)).toEqual([
+      'filePath',
+      'contentSource',
+      'content',
+      'contentFile',
+      'expandVariables',
+    ])
+    expect(isScriptClassType('write_file')).toBe(false)
+  })
+
+  it('write_file toggles the content source between inline editing and reading from a file', () => {
+    const fields = JOB_TYPE_SPECS.write_file.fields
+    const visible = (config: Record<string, string>) =>
+      fields.filter((field) => !field.when || field.when(config)).map((field) => field.key)
+    // Legacy missing contentSource remains inline; new configs use explicit text.
+    expect(visible({})).toEqual(expect.arrayContaining(['content']))
+    expect(visible({})).not.toContain('contentFile')
+    expect(fields.find((f) => f.key === 'contentSource')?.options?.map((option) => option.value)).toEqual(['text', 'file'])
+    expect(visible({ contentSource: 'text' })).toContain('content')
+    expect(visible({ contentSource: 'text' })).not.toContain('contentFile')
+    // file mode → source path shown (and required), textarea hidden
+    expect(visible({ contentSource: 'file' })).toContain('contentFile')
+    expect(visible({ contentSource: 'file' })).not.toContain('content')
+    expect(fields.find((f) => f.key === 'contentFile')?.required).toBe(true)
+    // expand toggle defaults on
+    const expand = fields.find((f) => f.key === 'expandVariables')
+    expect(expand?.defaultValue).toBe('true')
+  })
+
+  it('exposes package_files as a dedicated dist.tgz producer', () => {
+    expect(PICKABLE_TYPES).toContain('package_files')
+    expect(JOB_TYPE_OPTIONS.map((option) => option.value)).toContain('package_files')
+    expect(JOB_TYPE_SPECS.package_files.fields.map((field) => field.key)).toEqual([
+      'outputName',
+      'include',
+      'exclude',
+    ])
+    expect(JOB_TYPE_SPECS.package_files.fields.find((field) => field.key === 'include')?.required).toBe(true)
+    expect(JOB_TYPE_SPECS.package_files.fields.find((field) => field.key === 'exclude')?.required).toBeUndefined()
+    expect(isScriptClassType('package_files')).toBe(false)
+  })
+
   it('limits the local Docker opt-in to archives and static directories and retains incompatible existing selections for correction', () => {
     const fields = JOB_TYPE_SPECS.deploy_ssh.fields
     const visible = (config: Record<string, string>) => fields.filter(field => !field.when || field.when(config)).map(field => field.key)

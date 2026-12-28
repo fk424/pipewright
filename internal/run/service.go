@@ -112,6 +112,8 @@ type Service interface {
 	// 全失败 → failed。部署在 run 已是成功终态后发生,故此处直接覆盖终态(不走常规转移图)。
 	// 仅接受这三个终态;run 不存在 → ErrNotFound。
 	SetDeployTerminal(ctx context.Context, runID, status string) error
+	SaveDeploymentConfig(ctx context.Context, runID string, config map[string]string) error
+	GetDeploymentConfig(ctx context.Context, runID string) (map[string]string, error)
 }
 
 // service 是 store 支撑的 Service 实现,并持有内存事件总线与正在执行运行的取消句柄。
@@ -369,12 +371,12 @@ func (s *service) Create(ctx context.Context, projectID string, trigger Trigger)
 			`INSERT INTO pipeline_runs
 		   (id, project_id, status, trigger_type, trigger_branch, trigger_commit, trigger_actor,
 		    resolved_environment, resolved_target_server_ids, params_json,
-		    chain_source_run_id, chain_depth, created_at, started_at, finished_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL)`,
+		    chain_source_run_id, chain_depth, created_at, started_at, finished_at, stage_graph_json)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?)`,
 			id, projectID, StatusQueued, tt, trigger.Branch, trigger.Commit, trigger.Actor,
 			trigger.ResolvedEnvironment, string(targetIDsJSON), string(paramsJSON),
 			strings.TrimSpace(trigger.ChainSourceRunID), chainDepth,
-			now.Format(time.RFC3339),
+			now.Format(time.RFC3339), "[]",
 		)
 		if err != nil {
 			return err

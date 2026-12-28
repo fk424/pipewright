@@ -202,3 +202,22 @@ func TestDeployBatchCanceledRequestCanContinuePendingItems(t *testing.T) {
 		t.Fatalf("continue pending item: %+v, %v", resumed, err)
 	}
 }
+
+func TestDeployBatchRejectsRemovedRuntimeEnvFile(t *testing.T) {
+	db := testDB(t)
+	runs := run.New(db)
+	targets := &stubTarget{}
+	server := seedServer(t, targets, "test")
+	runID, artifactID := seedSuccessRunWithArtifact(t, db, runs, run.ArtifactDist, "dist/one")
+	svc := New(targets, runs, WithBatchDB(db)).(*service)
+	in := BatchInput{RunID: runID, IdempotencyKey: "removed-runtime-env", Items: []BatchRequestItem{{
+		ArtifactID: artifactID, ServerIDs: []string{server.ID},
+		Config: map[string]string{"releaseBase": "/srv/app", "runtimeEnvFile": "prod.env"},
+	}}}
+	if _, err := svc.DeployBatch(context.Background(), in); !errors.Is(err, ErrBatchInvalid) {
+		t.Fatalf("removed batch runtimeEnvFile = %v, want ErrBatchInvalid", err)
+	}
+	if len(targets.calls) != 0 {
+		t.Fatalf("invalid batch performed remote effects: %v", targets.calls)
+	}
+}

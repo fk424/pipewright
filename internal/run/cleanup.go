@@ -2,7 +2,10 @@ package run
 
 import (
 	"context"
+	"fmt"
+	"log"
 	"sync"
+	"time"
 )
 
 type cleanupRegistry struct {
@@ -39,10 +42,10 @@ func CleanupRegistryAvailable(ctx context.Context) bool {
 	return registry != nil
 }
 
-func runCleanup(ctx context.Context) {
+func runCleanup(ctx context.Context) error {
 	registry, _ := ctx.Value(cleanupRegistryKey{}).(*cleanupRegistry)
 	if registry == nil {
-		return
+		return nil
 	}
 	registry.mu.Lock()
 	items := append([]func(context.Context) error(nil), registry.items...)
@@ -50,7 +53,38 @@ func runCleanup(ctx context.Context) {
 	registry.mu.Unlock()
 
 	cleanupCtx := context.WithoutCancel(ctx)
+	var firstErr error
 	for i := len(items) - 1; i >= 0; i-- {
-		_ = items[i](cleanupCtx)
+		var err error
+		for attempt := 1; attempt <= 3; attempt++ {
+			attemptCtx, cancel := context.WithTimeout(cleanupCtx, 30*time.Second)
+			err = invokeCleanup(items[i], attemptCtx)
+			cancel()
+			if err == nil {
+				break
+			}
+			if attempt < 3 {
+				log.Printf("[run] cleanup attempt %d/3 failed: %v", attempt, err)
+			}
+		}
+		if err != nil {
+			if firstErr == nil {
+				firstErr = err
+			}
+			log.Printf("[run] cleanup failed after 3 attempts: %v", err)
+		}
 	}
+	if firstErr != nil {
+		return fmt.Errorf("run cleanup failed: %w", firstErr)
+	}
+	return nil
+}
+
+func invokeCleanup(fn func(context.Context) error, ctx context.Context) (err error) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			err = fmt.Errorf("cleanup panic: %v", rec)
+		}
+	}()
+	return fn(ctx)
 }

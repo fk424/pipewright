@@ -102,7 +102,9 @@ type jobNode struct {
 
 // scriptNode 是脚本步骤的人类友好嵌套块(对标 Jenkins sh / 云效自定义命令)。
 type scriptNode struct {
-	Image    string            `yaml:"image,omitempty"`
+	// A nil or empty image is intentional: it resolves to the project default
+	// execution image at run time. All script commands run in containers.
+	Image    *string           `yaml:"image"`
 	Commands []string          `yaml:"commands,omitempty"`
 	Env      map[string]string `yaml:"env,omitempty"`
 	WorkDir  string            `yaml:"workdir,omitempty"`
@@ -209,10 +211,22 @@ func Marshal(spec pipeline.Spec) ([]byte, error) {
 				Type:    jb.Type,
 				Summary: jb.Summary,
 			}
-			script, rest := splitConfig(jb.Config)
-			jn.Script = script
-			if len(rest) > 0 {
-				jn.Config = rest
+			if strings.TrimSpace(jb.Type) == "write_file" {
+				// write_file keeps its filePath and output commands in the
+				// flat config map; it is not a container script block.
+				rest := make(map[string]string, len(jb.Config))
+				for k, v := range jb.Config {
+					rest[k] = asString(v)
+				}
+				if len(rest) > 0 {
+					jn.Config = rest
+				}
+			} else {
+				script, rest := splitConfig(jb.Config)
+				jn.Script = script
+				if len(rest) > 0 {
+					jn.Config = rest
+				}
 			}
 			sn.Jobs = append(sn.Jobs, jn)
 		}
@@ -245,8 +259,10 @@ func jobConfig(jn jobNode) (map[string]any, error) {
 	}
 	if jn.Script != nil {
 		s := jn.Script
-		if img := strings.TrimSpace(s.Image); img != "" {
-			cfg[configKeyImage] = img
+		if s.Image == nil || strings.TrimSpace(*s.Image) == "" {
+			cfg[configKeyImage] = nil
+		} else {
+			cfg[configKeyImage] = strings.TrimSpace(*s.Image)
 		}
 		if wd := strings.TrimSpace(s.WorkDir); wd != "" {
 			cfg[configKeyWorkDir] = wd
@@ -284,10 +300,19 @@ func splitConfig(cfg map[string]any) (*scriptNode, map[string]string) {
 		sv := asString(v)
 		switch k {
 		case configKeyImage:
-			if sv != "" {
-				script.Image = sv
-				hasScript = true
+			if v, ok := cfg[k].(string); ok {
+				if strings.TrimSpace(v) != "" {
+					image := v
+					script.Image = &image
+				} else {
+					script.Image = nil
+				}
+			} else if cfg[k] == nil {
+				script.Image = nil
+			} else {
+				rest[k] = sv
 			}
+			hasScript = true
 		case configKeyWorkDir:
 			if sv != "" {
 				script.WorkDir = sv

@@ -10,6 +10,7 @@
  */
 import { ref, computed, onMounted, watch } from 'vue'
 import {useIdentityRequestScope} from '../composables/useAuthorizedRequestScope'
+import { useEscapeKey } from '../composables/useEscapeKey'
 import PermissionGate from '../components/PermissionGate.vue'
 import { usePermissionStore } from '../stores/permissions'
 import type { PermissionQuery } from '../api/access'
@@ -34,11 +35,12 @@ import {
 import { listCredentials, type Credential } from '../api/credentials'
 import {
   listCustomNodes,
+  createCustomNode,
   updateCustomNode,
   deleteCustomNode,
   type CustomNode,
 } from '../api/customNodes'
-import { jobTypeLabel } from '../components/pipeline/jobConfigSchema'
+import { jobTypeLabel, JOB_TYPE_OPTIONS, getJobTypeSpec, type JobField } from '../components/pipeline/jobConfigSchema'
 import { isStudioNode } from '../components/pipeline/studioCompile'
 
 type Tab = 'templates' | 'variableGroups' | 'customNodes'
@@ -302,6 +304,7 @@ function configPreview(n: CustomNode): Array<{ k: string; v: string }> {
 interface CnEditorRow {
   key: string
   value: string
+  jsonValue?: boolean
 }
 
 const cnEditorOpen = ref(false)
@@ -313,13 +316,77 @@ const cnEditorNodeType = ref('')
 const cnEditorRows = ref<CnEditorRow[]>([])
 const cnEditorBanner = ref('')
 const cnEditorSaving = ref(false)
+const cnCreateOpen = ref(false)
+const cnCreateType = ref('templated')
+const cnOtherType = ref('')
+
+useEscapeKey(() => {
+  editorOpen.value = false
+  cnCreateOpen.value = false
+  cnEditorOpen.value = false
+})
 
 const cnEditorTypeLabel = computed(() => jobTypeLabel(cnEditorNodeType.value))
+const cnSpec = computed(() => getJobTypeSpec(cnEditorNodeType.value))
+const cnFields = computed(() => cnSpec.value?.fields ?? [])
+const cnFieldKeys = computed(() => new Set(cnFields.value.map(field => field.key)))
+const cnExtraRows = computed(() => cnEditorRows.value.filter(row => !cnFieldKeys.value.has(row.key)))
+const cnConfigStrings = computed(() => Object.fromEntries(cnEditorRows.value.map(row => [row.key, row.value])))
+function cnVisible(field: JobField): boolean {
+  const config = { ...cnConfigStrings.value }
+  if (cnEditorNodeType.value === 'write_file') {
+    // Legacy empty/missing values are inline text mode. A populated hidden
+    // field must not override the mode condition.
+    config.contentSource = config.contentSource === 'file' ? 'file' : 'text'
+  }
+  return !field.when || field.when(config)
+}
+function cnFieldValue(key: string): string {
+  return cnEditorRows.value.find(row => row.key === key)?.value ?? ''
+}
+function setCnFieldValue(key: string, value: string): void {
+  const row = cnEditorRows.value.find(item => item.key === key)
+  if (row) row.value = value
+  else if (value) cnEditorRows.value.push({ key, value })
+}
+function cnSelectOptions(field: JobField): Array<{value: string; label: string}> {
+  const options = field.options ?? []
+  // contentSource has a closed vocabulary. Do not re-add legacy/invalid values
+  // such as a custom node name as a selectable option.
+  if (cnEditorNodeType.value === 'write_file' && field.key === 'contentSource') return options
+  const current = cnFieldValue(field.key)
+  return current && !options.some(option => option.value === current)
+    ? [{value: current, label: current}, ...options]
+    : options
+}
+const cnMutation = computed<PermissionQuery>(() => cnEditingId.value
+  ? { action: 'custom_node.edit', resourceId: cnEditingId.value }
+  : { action: 'custom_node.create', resourceId: '', create: true })
 
-// ─── 自定义节点工作室(独立低代码页 → templated 节点)──────────────────────────────
-function openCreateStudio(): void {
+function openCreateNode(): void {
   if (!can({action:'custom_node.create',resourceId:'',create:true})) return
-  router.push({ name: 'studio-create' })
+  cnCreateType.value = 'templated'
+  cnOtherType.value = ''
+  cnCreateOpen.value = true
+}
+
+function startCreateNode(): void {
+  if (!can({action:'custom_node.create',resourceId:'',create:true})) return
+  const selectedType = cnCreateType.value === '__other__' ? cnOtherType.value.trim() : cnCreateType.value
+  if (!selectedType) return
+  cnCreateOpen.value = false
+  if (selectedType === 'templated') {
+    router.push({ name: 'studio-create' })
+    return
+  }
+  cnEditingId.value = null
+  cnEditorName.value = ''
+  cnEditorDescription.value = ''
+  cnEditorSummary.value = ''
+  cnEditorNodeType.value = selectedType
+  cnEditorRows.value = []
+  cnEditorBanner.value = ''
+  cnEditorOpen.value = true
 }
 
 /** 工作室节点(templated 或带 __studio)走独立工作室页;其余类型走原始 KV 编辑器。 */
@@ -337,6 +404,7 @@ function openEditCustomNode(n: CustomNode): void {
   cnEditorRows.value = Object.entries(n.config ?? {}).map(([k, v]) => ({
     key: k,
     value: typeof v === 'string' ? v : JSON.stringify(v),
+    jsonValue: typeof v !== 'string',
   }))
   cnEditorBanner.value = ''
   cnEditorOpen.value = true
@@ -372,34 +440,43 @@ function parseCnValue(raw: string): unknown {
 }
 
 async function saveCustomNode(): Promise<void> {
-  if (cnEditorSaving.value || !can({action:'custom_node.edit',resourceId:cnEditingId.value ?? ''})) return
+  if (cnEditorSaving.value || !can(cnMutation.value)) return
   cnEditorBanner.value = ''
   const name = cnEditorName.value.trim()
   if (!name) {
     cnEditorBanner.value = t('library.nodeNameRequired')
     return
   }
-  if (!cnEditingId.value) return
-
   // 仅提交 key 非空的参数;后写覆盖同名,保留用户填写顺序。
   const config: Record<string, unknown> = {}
   for (const row of cnEditorRows.value) {
     const k = row.key.trim()
     if (k === '') continue
-    config[k] = parseCnValue(row.value)
+    config[k] = row.jsonValue ? parseCnValue(row.value) : row.value
+  }
+  if (cnEditorNodeType.value === 'write_file') {
+    const source = config.contentSource === 'file' ? 'file' : 'text'
+    config.contentSource = source
+    if (source === 'file') delete config.content
+    else delete config.contentFile
   }
 
   cnEditorSaving.value = true
   try {
-    await scope.run(()=>updateCustomNode(cnEditingId.value!, {
+    const input = {
       name,
       description: cnEditorDescription.value.trim(),
       nodeType: cnEditorNodeType.value,
       summary: cnEditorSummary.value.trim(),
       config,
-    },scope.requestOptions))
+    }
+    if (cnEditingId.value) {
+      await scope.run(()=>updateCustomNode(cnEditingId.value!, input, scope.requestOptions))
+    } else {
+      await scope.run(()=>createCustomNode(input, scope.requestOptions))
+    }
     if (!scope.active()) return
-    message.success(t('library.updatedNode', { name }))
+    message.success(t(cnEditingId.value ? 'library.updatedNode' : 'library.createdNode', { name }))
     cnEditorOpen.value = false
     await loadCustomNodes()
   } catch (err: unknown) {
@@ -423,11 +500,12 @@ function switchTab(next: Tab): void {
 const scope=useIdentityRequestScope(()=>{
  templates.value=[];variableGroups.value=[];customNodes.value=[];credentials.value=[]
  editorOpen.value=false;editorName.value='';editorDescription.value='';editorVars.value=[];editorBanner.value=''
- cnEditorOpen.value=false;cnEditorName.value='';cnEditorDescription.value='';cnEditorSummary.value='';cnEditorRows.value=[];cnEditorBanner.value=''
+  cnEditorOpen.value=false;cnCreateOpen.value=false;cnEditorName.value='';cnEditorDescription.value='';cnEditorSummary.value='';cnEditorRows.value=[];cnEditorBanner.value=''
  tplError.value='';vgError.value='';cnError.value=''
 })
 watch(()=>editorOpen.value&&!can(groupMutation.value),lost=>{if(lost){editorOpen.value=false;editorVars.value=[];editorName.value='';editorDescription.value='';editorBanner.value=''}})
-watch(()=>cnEditorOpen.value&&!can({action:'custom_node.edit',resourceId:cnEditingId.value??''}),lost=>{if(lost){cnEditorOpen.value=false;cnEditorRows.value=[];cnEditorName.value='';cnEditorDescription.value='';cnEditorSummary.value='';cnEditorBanner.value=''}})
+watch(()=>cnEditorOpen.value&&!can(cnMutation.value),lost=>{if(lost){cnEditorOpen.value=false;cnEditorRows.value=[];cnEditorName.value='';cnEditorDescription.value='';cnEditorSummary.value='';cnEditorBanner.value=''}})
+watch(()=>cnCreateOpen.value&&!can({action:'custom_node.create',resourceId:'',create:true}),lost=>{if(lost)cnCreateOpen.value=false})
 
 onMounted(() => {
   loadTemplates()
@@ -453,9 +531,9 @@ onMounted(() => {
       <PermissionGate :query="{action:'custom_node.create',resourceId:'',create:true}"><button
         v-if="tab === 'customNodes'"
         class="btn-primary"
-        @click="openCreateStudio"
+        @click="openCreateNode"
       >
-        {{ t('library.newStudioNode') }}
+        {{ t('library.newNode') }}
       </button></PermissionGate>
     </header>
 
@@ -595,7 +673,7 @@ onMounted(() => {
         <div class="empty-icon">◇</div>
         <p class="empty-label">{{ t('library.emptyNodesTitle') }}</p>
         <p class="empty-hint">{{ t('library.emptyNodesHint') }}</p>
-        <PermissionGate :query="{action:'custom_node.create',resourceId:'',create:true}"><button class="btn-primary" @click="openCreateStudio">{{ t('library.newStudioNode') }}</button></PermissionGate>
+        <PermissionGate :query="{action:'custom_node.create',resourceId:'',create:true}"><button class="btn-primary" @click="openCreateNode">{{ t('library.newNode') }}</button></PermissionGate>
       </div>
 
       <ul v-else class="card-grid" role="list">
@@ -627,7 +705,7 @@ onMounted(() => {
     </div>
 
     <!-- ─── Variable-group editor modal ─── -->
-    <div v-if="editorOpen" class="modal-scrim" @click.self="editorOpen = false">
+    <div v-if="editorOpen" class="modal-scrim">
       <div class="modal" role="dialog" aria-modal="true" :aria-label="editorTitle">
         <header class="modal-head">
           <h2 class="modal-title">{{ editorTitle }}</h2>
@@ -710,11 +788,34 @@ onMounted(() => {
       </div>
     </div>
 
-    <!-- ─── Custom-node editor modal ─── -->
-    <div v-if="cnEditorOpen" class="modal-scrim" @click.self="cnEditorOpen = false">
-      <div class="modal" role="dialog" aria-modal="true" :aria-label="t('library.editNode')">
+    <div v-if="cnCreateOpen" class="modal-scrim">
+      <div class="modal" role="dialog" aria-modal="true" :aria-label="t('library.createNode')">
         <header class="modal-head">
-          <h2 class="modal-title">{{ t('library.editNode') }}</h2>
+          <h2 class="modal-title">{{ t('library.createNode') }}</h2>
+          <button class="modal-close" :aria-label="t('library.close')" @click="cnCreateOpen = false">✕</button>
+        </header>
+        <div class="field">
+          <label class="field-label" for="cn-create-type">{{ t('library.fieldUnderlyingType') }}</label>
+          <select id="cn-create-type" v-model="cnCreateType" class="input">
+            <option v-for="option in JOB_TYPE_OPTIONS" :key="option.value" :value="option.value">{{ option.label }}</option>
+            <option value="custom">custom</option>
+            <option value="__other__">{{ t('library.otherType') }}</option>
+          </select>
+          <input v-if="cnCreateType === '__other__'" id="cn-other-type" v-model="cnOtherType" class="input" :placeholder="t('library.otherTypePlaceholder')" autocomplete="off" />
+          <p class="cn-type-hint">{{ cnCreateType === 'templated' ? t('library.studioTypeHint') : t('library.configTypeHint') }}</p>
+        </div>
+        <footer class="modal-foot">
+          <button class="btn-secondary" @click="cnCreateOpen = false">{{ t('library.cancel') }}</button>
+          <PermissionGate :query="{action:'custom_node.create',resourceId:'',create:true}"><button class="btn-primary" :disabled="cnCreateType === '__other__' && !cnOtherType.trim()" @click="startCreateNode">{{ t('library.continue') }}</button></PermissionGate>
+        </footer>
+      </div>
+    </div>
+
+    <!-- ─── Custom-node editor modal ─── -->
+    <div v-if="cnEditorOpen" class="modal-scrim">
+      <div class="modal" role="dialog" aria-modal="true" :aria-label="t(cnEditingId ? 'library.editNode' : 'library.createNode')">
+        <header class="modal-head">
+          <h2 class="modal-title">{{ t(cnEditingId ? 'library.editNode' : 'library.createNode') }}</h2>
           <button class="modal-close" :aria-label="t('library.close')" @click="cnEditorOpen = false">✕</button>
         </header>
 
@@ -758,28 +859,53 @@ onMounted(() => {
           </div>
         </div>
 
+        <div v-if="cnSpec" class="cn-config-fields">
+          <p class="cn-type-hint">{{ t('library.typeFieldsHint') }}</p>
+          <div v-for="field in cnFields.filter(cnVisible)" :key="field.key" class="field">
+            <label class="field-label" :for="`cn-config-${field.key}`">{{ field.label }}</label>
+            <select v-if="field.kind === 'select' && (field.options?.some(option => option.value !== '') ?? false)" :id="`cn-config-${field.key}`" class="input" :value="field.key === 'contentSource' && cnEditorNodeType === 'write_file' && cnFieldValue(field.key) !== 'file' ? 'text' : cnFieldValue(field.key)" @change="setCnFieldValue(field.key, ($event.target as HTMLSelectElement).value)">
+              <option v-if="field.key !== 'contentSource' && !field.options?.some(option => option.value === '')" value="">{{ t('library.unsetField') }}</option>
+              <option v-for="option in cnSelectOptions(field)" :key="option.value" :value="option.value">{{ option.label }}</option>
+            </select>
+            <label v-else-if="field.kind === 'toggle'" class="cn-toggle">
+              <input :id="`cn-config-${field.key}`" type="checkbox" :checked="(cnFieldValue(field.key) || field.defaultValue) === 'true'" @change="setCnFieldValue(field.key, ($event.target as HTMLInputElement).checked ? 'true' : 'false')" />
+              {{ field.hint || field.label }}
+            </label>
+            <textarea v-else-if="field.kind === 'textarea'" :id="`cn-config-${field.key}`" class="input" rows="4" :value="cnFieldValue(field.key)" :placeholder="field.placeholder" @input="setCnFieldValue(field.key, ($event.target as HTMLTextAreaElement).value)" />
+            <input v-else :id="`cn-config-${field.key}`" class="input" :type="field.kind === 'number' ? 'number' : 'text'" :value="cnFieldValue(field.key)" :placeholder="field.placeholder" autocomplete="off" @input="setCnFieldValue(field.key, ($event.target as HTMLInputElement).value)" />
+            <p v-if="field.hint && field.kind !== 'toggle'" class="cn-type-hint">{{ field.hint }}</p>
+          </div>
+        </div>
+
         <div class="field">
           <div class="field-label-row">
-            <span class="field-label">{{ t('library.fieldParams') }}</span>
+            <span class="field-label">{{ t(cnSpec ? 'library.fieldAdvancedParams' : 'library.fieldParams') }}</span>
             <button class="link-add" @click="addCnRow">{{ t('library.addParam') }}</button>
           </div>
+          <p v-if="cnSpec" class="cn-type-hint">{{ t('library.advancedParamsHint') }}</p>
           <div class="var-rows">
-            <div v-for="(row, idx) in cnEditorRows" :key="idx" class="var-row">
+            <div v-for="row in cnExtraRows" :key="cnEditorRows.indexOf(row)" class="var-row">
               <input
                 v-model="row.key"
                 class="input input--key"
                 placeholder="KEY"
                 autocomplete="off"
               />
-              <input
+              <textarea v-if="/command|script|template/i.test(row.key)"
                 v-model="row.value"
                 class="input input--val"
-                placeholder="value"
+                rows="4"
+                :placeholder="t('library.valuePlaceholder')"
+              />
+              <input v-else
+                v-model="row.value"
+                class="input input--val"
+                :placeholder="t('library.valuePlaceholder')"
                 autocomplete="off"
               />
-              <button class="var-remove" :title="t('library.remove')" @click="removeCnRow(idx)">✕</button>
+              <button class="var-remove" :title="t('library.remove')" @click="removeCnRow(cnEditorRows.indexOf(row))">✕</button>
             </div>
-            <p v-if="cnEditorRows.length === 0" class="cn-rows-empty">
+            <p v-if="cnExtraRows.length === 0" class="cn-rows-empty">
               {{ t('library.noParamsHint') }}
             </p>
           </div>
@@ -789,7 +915,7 @@ onMounted(() => {
           <button class="btn-secondary" :disabled="cnEditorSaving" @click="cnEditorOpen = false">
             {{ t('library.cancel') }}
           </button>
-          <PermissionGate :query="{action:'custom_node.edit',resourceId:cnEditingId ?? ''}"><button class="btn-primary" :disabled="cnEditorSaving" @click="saveCustomNode">
+          <PermissionGate :query="cnMutation"><button class="btn-primary" :disabled="cnEditorSaving" @click="saveCustomNode">
             {{ cnEditorSaving ? t('library.saving') : t('library.save') }}
           </button></PermissionGate>
         </footer>

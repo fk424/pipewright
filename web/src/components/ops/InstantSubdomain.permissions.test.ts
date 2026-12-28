@@ -106,18 +106,25 @@ describe('instant subdomain action and data permissions', () => {
     expect(w.emitted('allocated')).toBeUndefined()
   })
 
-  it('closes through the header, footer, Escape and backdrop without an API write', async () => {
+  it('closes through the header, footer and Escape without an API write', async () => {
     const w = await open()
     for (const dismiss of [
       () => w.get('.modal-close').trigger('click'),
       () => w.get('.modal-footer button[type="button"]').trigger('click'),
       () => w.get('.modal-scrim').trigger('keydown', { key: 'Escape' }),
-      () => w.get('.modal-scrim').trigger('click'),
     ]) {
       await draft(w)
       await dismiss()
       expect(w.find('.modal-scrim').exists()).toBe(false)
     }
+    expect(allocateSubdomain).not.toHaveBeenCalled()
+  })
+
+  it('keeps the modal open when clicking its backdrop', async () => {
+    const w = await open()
+    await draft(w)
+    await w.get('.modal-scrim').trigger('click')
+    expect(w.find('.modal-scrim').exists()).toBe(true)
     expect(allocateSubdomain).not.toHaveBeenCalled()
   })
 

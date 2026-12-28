@@ -130,24 +130,32 @@ describe('actual run list filters and trigger dismissal',()=>{
     expect(api.trigger).not.toHaveBeenCalled()
   })
 
-  it.each(['header','backdrop','Escape'] as const)('dismisses the actual trigger form via %s without dispatching the abandoned project draft',async kind=>{
+  it.each(['header','Escape'] as const)('dismisses the actual trigger form via %s without dispatching the abandoned project draft',async kind=>{
     const {view,router}=await render()
     await view.get('.btn-run').trigger('click')
     await view.get('#trigger-project').setValue('p1')
     await view.get('#trigger-branch').setValue('explicit-test')
     const retained=view.get('form.modal-form')
     if(kind==='header')await view.get('.modal-close').trigger('click')
-    else if(kind==='backdrop'){
-      await view.get('.modal--sm').trigger('click')
-      expect(view.find('.modal-scrim').exists()).toBe(true)
-      await view.get('.modal-scrim').trigger('click')
-    }else await view.get('.modal-scrim').trigger('keydown',{key:'Escape'})
+    else await view.get('.modal-scrim').trigger('keydown',{key:'Escape'})
     await settle()
     expect(view.find('.modal-scrim').exists()).toBe(false)
     await retained.trigger('submit')
     await settle()
     expect(api.trigger).not.toHaveBeenCalled()
     expect(router.currentRoute.value.name).toBe('runs')
+  })
+
+  it('keeps the trigger form open when clicking its backdrop',async()=>{
+    const {view}=await render()
+    await view.get('.btn-run').trigger('click')
+    await view.get('#trigger-project').setValue('p1')
+    await view.get('.modal--sm').trigger('click')
+    expect(view.find('.modal-scrim').exists()).toBe(true)
+    await view.get('.modal-scrim').trigger('click')
+    await settle()
+    expect(view.find('.modal-scrim').exists()).toBe(true)
+    expect(api.trigger).not.toHaveBeenCalled()
   })
 
   it('does not apply another team\'s retained run list filter to the current URL',async()=>{

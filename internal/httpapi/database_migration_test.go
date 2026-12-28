@@ -108,3 +108,24 @@ func TestDatabaseRecoveryAuthenticationDoesNotWriteSource(t *testing.T) {
 		t.Fatal("source sessions changed", n, e)
 	}
 }
+
+func TestRecoveryOriginBehindTLSProxy(t *testing.T) {
+	for _, tc := range []struct {
+		origin, proto string
+		allowed       bool
+	}{
+		{"https://pipewright.example", "https", true},
+		{"http://pipewright.example", "https", true},
+		{"https://other.example", "https", false},
+		{"https://pipewright.example", "http", false},
+		{"https://pipewright.example", "https,http", false},
+		{"", "https", false},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "http://pipewright.example/api/database-recovery/continue", nil)
+		r.Header.Set("Origin", tc.origin)
+		r.Header.Set("X-Forwarded-Proto", tc.proto)
+		if got := recoveryOrigin(r); got != tc.allowed {
+			t.Errorf("origin=%q proto=%q: got %v, want %v", tc.origin, tc.proto, got, tc.allowed)
+		}
+	}
+}

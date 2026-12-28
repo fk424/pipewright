@@ -46,6 +46,7 @@ export interface Cache {
 export interface BuildConfig {
   model: BuildModel
   dockerfilePath: string
+  defaultImage: string
   toolchain: Toolchain
   artifactType: ArtifactType
   vars: BuildVar[]
@@ -102,6 +103,7 @@ export interface SaveSettingsInput {
   build: {
     model: BuildModel
     dockerfilePath?: string
+    defaultImage?: string
     toolchain?: Toolchain
     artifactType: ArtifactType
     vars: SaveBuildVar[]

@@ -33,6 +33,7 @@ import (
 	"github.com/huangchengsir/pipewright/internal/cron"
 	"github.com/huangchengsir/pipewright/internal/dbmigration"
 	"github.com/huangchengsir/pipewright/internal/deploy"
+	"github.com/huangchengsir/pipewright/internal/dockerconn"
 	"github.com/huangchengsir/pipewright/internal/dnsprovider"
 	"github.com/huangchengsir/pipewright/internal/environments"
 	"github.com/huangchengsir/pipewright/internal/i18n"
@@ -73,6 +74,7 @@ const contextKeySession contextKey = 1
 type Option func(*options)
 
 type options struct {
+	dockerConnections      *dockerconn.Service
 	accessAccounts        *tenancy.Accounts
 	accessRepository      *tenancy.Repository
 	databaseMigration     *dbmigration.Runtime
@@ -507,6 +509,7 @@ func New(webFS fs.FS, authn auth.Authenticator, opts ...Option) http.Handler {
 			ar.Use(configRevisionMiddleware(o.configDB, o.configRequireMatch))
 			mountConfigManagement(ar, o.configDB, o.configDrafts)
 		}
+		mountDockerConnections(ar, o.dockerConnections)
 		mountDatabaseMigration(ar, o.databaseMigration)
 		mountPlatformAccount(ar, o.platformLogin, svc, o.audit)
 		mountTenancyAccounts(ar, o.accessAccounts, o.audit, policy)

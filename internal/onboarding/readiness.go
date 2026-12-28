@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/huangchengsir/pipewright/internal/build"
 	"github.com/huangchengsir/pipewright/internal/dagrun"
 	"github.com/huangchengsir/pipewright/internal/pipeline"
 	"github.com/huangchengsir/pipewright/internal/run"
@@ -203,6 +204,15 @@ func (s *Service) prepare(ctx context.Context, p projectRecord, cfg *pipeline.Co
 			for _, job := range stage.Jobs {
 				typ := strings.TrimSpace(job.Type)
 				if typ == "git_source" || typ == "push_image" {
+					continue
+				}
+				if typ == "write_file" {
+					if !remote {
+						add("task_execution_unavailable", pipeline.ScopeCanvas)
+						continue
+					}
+					tasks++
+					addValidation(build.ValidateWriteFileJob(job))
 					continue
 				}
 				if remote && !isScript(typ) {

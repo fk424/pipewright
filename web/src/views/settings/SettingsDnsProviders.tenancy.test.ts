@@ -322,16 +322,24 @@ it.each(["create", "verify", "delete"] as const)("blocks the old DNS %s button i
   expect(wrapper!.findComponent(Content).exists()).toBe(false);
 });
 
-it.each([
-  ["create", "backdrop"], ["create", "escape"],
-  ["delete", "backdrop"], ["delete", "escape"],
-] as const)("closes the DNS %s form using %s without a mutation", async (action, path) => {
+it.each(["create", "delete"] as const)("closes the DNS %s form using Escape without a mutation", async (action) => {
   render();
   await flushPromises();
   if (action === "create") await wrapper!.get(".section-head button.btn-primary").trigger("click");
   else await wrapper!.get(".op-btn--danger").trigger("click");
-  await dialog().trigger(path === "backdrop" ? "click" : "keydown", { key: "Escape" });
+  await dialog().trigger("keydown", { key: "Escape" });
   expect(document.querySelector(".settings-dialog[role=dialog]")).toBeNull();
+  expect(api.create).not.toHaveBeenCalled();
+  expect(api.remove).not.toHaveBeenCalled();
+});
+
+it.each(["create", "delete"] as const)("keeps the DNS %s form open when clicking its backdrop", async (action) => {
+  render();
+  await flushPromises();
+  if (action === "create") await wrapper!.get(".section-head button.btn-primary").trigger("click");
+  else await wrapper!.get(".op-btn--danger").trigger("click");
+  await dialog().trigger("click");
+  expect(document.querySelector(".settings-dialog[role=dialog]")).not.toBeNull();
   expect(api.create).not.toHaveBeenCalled();
   expect(api.remove).not.toHaveBeenCalled();
 });

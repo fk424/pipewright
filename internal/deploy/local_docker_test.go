@@ -272,6 +272,16 @@ func TestLocalDockerBuildFreezesConfigBeforeActivatingSameImage(t *testing.T) {
 			if strings.Contains(f.log.String(), f.in.Config["localDockerPrepareCommand"]) || strings.Contains(f.log.String(), "TZ=Asia") {
 				t.Fatal("script or env echoed", f.log.String())
 			}
+			for remotePath := range f.targets.uploads {
+				if strings.HasSuffix(remotePath, "/.env.runtime") {
+					t.Fatalf("local Docker deployment must not write .env.runtime: %v", keysOf(f.targets.uploads))
+				}
+			}
+			for _, cmd := range f.targets.calls {
+				if len(cmd) > 1 && cmd[0] == "chmod" && strings.Contains(strings.Join(cmd, " "), ".env.runtime") {
+					t.Fatalf("local Docker deployment must not chmod .env.runtime: %v", cmd)
+				}
+			}
 		})
 	}
 }

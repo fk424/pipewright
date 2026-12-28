@@ -31,6 +31,10 @@ const ICONS: Record<string, string> = {
     '<rect x="3" y="4.5" width="18" height="15" rx="1.8"/><path d="m7 10 3 2.5-3 2.5M13 15.5h4"/>',
   custom:
     '<rect x="3" y="4.5" width="18" height="15" rx="1.8"/><path d="m7 10 3 2.5-3 2.5M13 15.5h4"/>',
+  write_file:
+    '<path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/><path d="M8 13h8M8 17h5"/>',
+  package_files:
+    '<path d="M4 8.5 12 4l8 4.5v7L12 20l-8-4.5z"/><path d="m4 8.5 8 4.5 8-4.5M12 13v7M8 6.2l8 4.5"/>',
 }
 
 const path = computed(() => ICONS[props.type] ?? '<circle cx="12" cy="12" r="7"/><path d="M12 9v3M12 15h.01"/>')

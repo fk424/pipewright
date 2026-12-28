@@ -28,11 +28,9 @@ const titleId = useId()
 const conflictId = useId()
 
 let previousBodyOverflow: string | null = null
-let backdropPointerId: number | null = null
 let composing = false
 
 function closeDialog(): void {
-  backdropPointerId = null
   composing = false
   if (dialog.value?.open) dialog.value.close()
   if (previousBodyOverflow === null) return
@@ -74,26 +72,6 @@ function apply(): void {
 
 function onCancel(): void {
   if (!composing) requestClose()
-}
-
-function isBackdrop(event: PointerEvent): boolean {
-  if (!dialog.value || event.target !== dialog.value) return false
-  const { left, right, top, bottom } = dialog.value.getBoundingClientRect()
-  return event.clientX < left || event.clientX >= right
-    || event.clientY < top || event.clientY >= bottom
-}
-
-function onPointerDown(event: PointerEvent): void {
-  if (event.isPrimary) {
-    backdropPointerId = event.button === 0 && isBackdrop(event) ? event.pointerId : null
-  }
-}
-
-function onPointerUp(event: PointerEvent): void {
-  if (event.pointerId !== backdropPointerId) return
-  backdropPointerId = null
-  if (composing || draft.value !== initialValue.value) return
-  if (event.button === 0 && isBackdrop(event)) requestClose()
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -140,9 +118,6 @@ function onKeydown(event: KeyboardEvent): void {
       :aria-labelledby="titleId"
       @cancel.prevent="onCancel"
       @keydown.stop="onKeydown"
-      @pointerdown="onPointerDown"
-      @pointerup="onPointerUp"
-      @pointercancel="backdropPointerId = null"
     >
       <header class="command-editor-dialog__header">
         <h2 :id="titleId" class="command-editor-dialog__title">

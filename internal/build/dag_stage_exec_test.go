@@ -130,7 +130,7 @@ func TestScriptStepFromJob(t *testing.T) {
 		ID: "j1", Name: "test", Type: "script",
 		Config: map[string]any{"image": " node:20 ", "commands": "npm ci\n\nnpm test\n", "workDir": "app"},
 	}
-	step, err := scriptStepFromJob(jb)
+	step, err := scriptStepFromJob(jb, nil)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -146,10 +146,36 @@ func TestScriptStepFromJob(t *testing.T) {
 }
 
 func TestScriptStepFromJobMissing(t *testing.T) {
-	if _, err := scriptStepFromJob(pipeline.Job{Config: map[string]any{"commands": "x"}}); err == nil {
-		t.Error("expected error for missing image")
+	settings := &pipeline.Settings{Build: pipeline.BuildConfig{DefaultImage: "golang:1.23"}}
+	for _, cfg := range []map[string]any{
+		{"commands": "x"},
+		{"image": nil, "commands": "x"},
+		{"image": "", "commands": "x"},
+		{"image": "   ", "commands": "x"},
+	} {
+		step, err := scriptStepFromJob(pipeline.Job{Config: cfg}, settings)
+		if err != nil {
+			t.Fatalf("omitted/null/empty image should use project default: %v", err)
+		}
+		if step.Image != "golang:1.23" {
+			t.Fatalf("image = %q, want project default golang:1.23", step.Image)
+		}
 	}
-	if _, err := scriptStepFromJob(pipeline.Job{Config: map[string]any{"image": "x"}}); err == nil {
+	step, err := scriptStepFromJob(pipeline.Job{Config: map[string]any{"commands": "x"}}, nil)
+	if err != nil {
+		t.Fatalf("omitted image without settings should use platform default: %v", err)
+	}
+	if step.Image != pipeline.DefaultExecutionImage {
+		t.Fatalf("image = %q, want platform default %q", step.Image, pipeline.DefaultExecutionImage)
+	}
+	step, err = scriptStepFromJob(pipeline.Job{Config: map[string]any{"image": " node:20 ", "commands": "x"}}, settings)
+	if err != nil {
+		t.Fatalf("explicit image: %v", err)
+	}
+	if step.Image != "node:20" {
+		t.Fatalf("explicit image = %q, want node:20", step.Image)
+	}
+	if _, err := scriptStepFromJob(pipeline.Job{Config: map[string]any{"image": "x"}}, settings); err == nil {
 		t.Error("expected error for missing commands")
 	}
 }
@@ -179,6 +205,26 @@ func TestStageExecutorRunsScriptJobInContainer(t *testing.T) {
 	}
 	if !strings.Contains(strings.Join(rep.logs, "\n"), "hello from container") {
 		t.Errorf("container log not forwarded to reporter: %v", rep.logs)
+	}
+}
+
+func TestStageExecutorUsesProjectDefaultImageInContainer(t *testing.T) {
+	drv := &recordingDriver{code: 0}
+	b := newDAGTestBuilder(drv, &markerCloner{})
+	b.settings = fakeSettings{settings: &pipeline.Settings{Build: pipeline.BuildConfig{DefaultImage: "golang:1.23"}}}
+	rep := &fakeReporter{}
+	job := pipeline.Job{
+		ID: "default-image", Name: "default-image", Type: "script",
+		Config: map[string]any{"commands": "go version"},
+	}
+	if err := NewStageExecutor(b, nil)(context.Background(), &run.Run{ProjectID: "p1"}, scriptStage(job), rep); err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	if drv.callCount != 1 {
+		t.Fatalf("expected one container run, got %d", drv.callCount)
+	}
+	if drv.gotImage != "golang:1.23" {
+		t.Fatalf("image = %q, want project default golang:1.23", drv.gotImage)
 	}
 }
 
@@ -423,8 +469,8 @@ func TestStageExecutorInvalidScriptConfig(t *testing.T) {
 	drv := &recordingDriver{}
 	b := newDAGTestBuilder(drv, &markerCloner{})
 	exec := NewStageExecutor(b, nil)
-	// script job 缺 image。
-	bad := pipeline.Job{Name: "x", Type: "script", Config: map[string]any{"commands": "echo hi"}}
+	// 省略 image 时仍应报配置错误(省略 image 则在执行时使用项目默认执行镜像)。
+	bad := pipeline.Job{Name: "x", Type: "script", Config: map[string]any{"commands": ""}}
 	if err := exec(context.Background(), &run.Run{ProjectID: "p1"}, scriptStage(bad), &fakeReporter{}); err == nil {
 		t.Error("expected error for invalid script config")
 	}
@@ -441,8 +487,8 @@ func TestE2EDockerStageExecutorParamsReal(t *testing.T) {
 	defer cancel()
 
 	// 参数化运行:容器内 echo 注入的参数,断言真值被注入并执行。
-	r := &run.Run{ProjectID: "p1", Trigger: run.Trigger{Branch: "main", Params: map[string]string{"PW_PARAM": "HELLO_FROM_PARAM"}}}
-	job := scriptJob("verify", "busybox", `echo "p=$PW_PARAM"`)
+	r := &run.Run{ProjectID: "p1", Trigger: run.Trigger{Branch: "main", Params: map[string]string{"PARAM": "HELLO_FROM_PARAM"}}}
+	job := scriptJob("verify", "busybox", `echo "p=$PARAM"`)
 	if err := exec(ctx, r, scriptStage(job), rep); err != nil {
 		t.Fatalf("真 Docker 参数化执行失败: %v\n日志:\n%s", err, strings.Join(rep.logs, "\n"))
 	}
@@ -500,7 +546,7 @@ func TestScriptStepFromTemplatedJob(t *testing.T) {
 		"image": "node:{{ver}}", "ver": "20",
 		"commandTemplate": "cd {{dir}}\nnpm ci", "dir": "web",
 	}}
-	step, err := scriptStepFromJob(jb)
+	step, err := scriptStepFromJob(jb, nil)
 	if err != nil {
 		t.Fatalf("err: %v", err)
 	}
@@ -531,7 +577,7 @@ func (d *stubStageDeployer) ContinueDeploy(context.Context, deploy.ContinueInput
 func (d *stubStageDeployer) AbortDeploy(context.Context, deploy.AbortInput) ([]deploy.TargetResult, error) {
 	panic("AbortDeploy not expected")
 }
-func (d *stubStageDeployer) DeployForStage(_ context.Context, _ string, serverIDs []string, cfg map[string]string, strategy string) ([]deploy.TargetResult, error) {
+func (d *stubStageDeployer) DeployForStage(ctx context.Context, _ string, serverIDs []string, cfg map[string]string, strategy string) ([]deploy.TargetResult, error) {
 	d.gotCfg = cfg
 	d.gotStrategy = strategy
 	d.gotServers = serverIDs

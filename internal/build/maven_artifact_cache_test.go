@@ -242,7 +242,7 @@ func TestLegacyMavenArtifactCacheCustomScriptPath(t *testing.T) {
 					}
 					return
 				}
-				if workdir != "/workspace/backend" || envMap(t, env)["MAVEN_OPTS"] != "-Xmx256m -Dmaven.repo.local=/workspace/deps/maven" || !reflect.DeepEqual(cmd, []string{"sh", "-c", "set -e\nmvn package"}) {
+				if workdir != "/workspace/backend" || envMap(t, env)["MAVEN_OPTS"] != "-Xmx256m -Dmaven.repo.local=/workspace/deps/maven" || !reflect.DeepEqual(cmd, []string{"sh", "-c", containerScriptTraceWrapper([]string{"mvn package"})}) {
 					t.Fatalf("custom script invocation changed: workdir=%s env=%v cmd=%v", workdir, env, cmd)
 				}
 				path := "deps/maven/org/example/dependency.jar"

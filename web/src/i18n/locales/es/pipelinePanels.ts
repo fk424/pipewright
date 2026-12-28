@@ -76,7 +76,7 @@ export default {
   envServerUnavailable: "Sin acceso o eliminado",
   envEnvVars: 'Variables de entorno',
   envVarKeyAria: 'Clave de la variable',
-  envEnvVarsHint: "Para compilaciones/scripts; reemplaza las variables del proyecto con el mismo nombre. El env del nodo tiene prioridad. No se inyectan en el entorno de ejecución remoto de Docker.",
+  envEnvVarsHint: "Nombres de variables de entorno sin prefijo para compilaciones/scripts; también se conservan los alias anteriores PW_PROJ_VAR_*, PW_ENV_VAR_* y PW_PARAM_*. Las variables de entorno/credenciales reemplazan a las del proyecto con el mismo nombre y el env del nodo (incluido script.env) tiene prioridad. Las referencias de la bóveda se resuelven en tiempo de ejecución.",
   envRegistryCredUnavailable: "{id} (no disponible)",
   envRegistryCredWarning: "La credencial del registro no es accesible, se ha eliminado o es de otro tipo. Se conserva la referencia.",
   envVaultCredAria: 'Credencial del Vault',
@@ -105,6 +105,9 @@ export default {
   // ─── VarsCacheTab ──────────────────────────────────────────────
   vcBuildVars: "Variables del proyecto (compilaciones/scripts)",
   vcBuildVarsSub: "Valores predeterminados del proyecto; el entorno seleccionado reemplaza los valores coincidentes y el env del nodo tiene prioridad. Los secretos usan referencias al Vault.",
+  vcDefaultImage: "Imagen de ejecución predeterminada del proyecto",
+  vcDefaultImageSub: "Los nodos de script sin imagen se ejecutan en un contenedor de esta imagen; una imagen explícita del nodo tiene prioridad.",
+  vcDefaultImageAria: "Imagen de ejecución predeterminada",
   vcColKey: 'Clave',
   vcColValueRef: 'Valor / referencia',
   vcColSource: 'Origen',

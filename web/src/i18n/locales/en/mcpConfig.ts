@@ -25,6 +25,8 @@ export default {
   "maintenanceUnavailable": "No verifiable exit evidence is available from this process. Keep writes paused and confirm that the old controller process has exited. Another instance or an external handoff remains unverified. Forced release is unavailable here.",
   "maintenanceBlocked": "No verified recovery is available. Resolve the activity through the maintenance process and refresh.",
   "recoverActivity": "Reclaim exited activity record",
+  "confirmRemoteCleanup": "Confirm remote cleanup and release",
+  "confirmRemoteCleanupPrompt": "Verify that all remote resources for this activity are gone. This releases the configuration hold and does not rerun the pipeline. Continue?",
   "activityPhases": {
     "queued": "Queued",
     "executing": "Executing",

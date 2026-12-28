@@ -20,6 +20,37 @@ var (
 	ErrOwner    = errors.New("configstate: activity owner mismatch")
 )
 
+// ActivityBlockers returns the durable activity rows that currently prevent
+// configuration writes. It deliberately exposes only safe lifecycle metadata.
+type ActivityBlocker struct {
+	ActivityID  string `json:"activityId"`
+	RunID       string `json:"runId,omitempty"`
+	Kind        string `json:"kind"`
+	Phase       string `json:"phase"`
+	OwnerEpoch  string `json:"ownerEpoch"`
+	CreatedAt   int64  `json:"createdAt"`
+	HeartbeatAt int64  `json:"heartbeatAt"`
+}
+
+func ListActivityBlockers(ctx context.Context, q DBTX, projectID string) ([]ActivityBlocker, error) {
+	rows, err := q.QueryContext(ctx, `SELECT activity_id,run_id,kind,phase,owner_epoch,created_at,heartbeat_at FROM project_activity WHERE project_id=? AND released_at IS NULL ORDER BY created_at,activity_id`, projectID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []ActivityBlocker{}
+	for rows.Next() {
+		var b ActivityBlocker
+		var runID sql.NullString
+		if err := rows.Scan(&b.ActivityID, &runID, &b.Kind, &b.Phase, &b.OwnerEpoch, &b.CreatedAt, &b.HeartbeatAt); err != nil {
+			return nil, err
+		}
+		b.RunID = runID.String
+		out = append(out, b)
+	}
+	return out, rows.Err()
+}
+
 const (
 	EpochPolicy   = "policy"
 	EpochSecrets  = "secret_catalog"

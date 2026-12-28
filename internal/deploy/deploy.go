@@ -343,6 +343,9 @@ func (s *service) deploy(ctx context.Context, in DeployInput, action string) ([]
 	if err := s.runs.SaveDeployTargets(ctx, in.RunID, dts); err != nil {
 		return nil, err
 	}
+	if err := s.runs.SaveDeploymentConfig(ctx, in.RunID, in.Config); err != nil {
+		return nil, err
+	}
 
 	// 6) 暂停态(交互式首批已过、其余 pending)→ 不置终态(run 保持成功,等续发/中止);
 	//    否则据结果置 run 终态:全成功 → success;有失败 → partial_failed;全失败 → failed。

@@ -200,6 +200,42 @@ func (s *Service) Reconcile(ctx context.Context, id string) (*ReconcileResult, e
 	if err := tenancy.Check(ctx, s.db, "run.retry", "run", id); err != nil {
 		return nil, err
 	}
+	return s.reconcile(ctx, id)
+}
+
+// ReconcileCleanupUnknown observes every run with an outstanding cleanup hold.
+// It is intended for the trusted server-side maintenance loop, so it does not
+// use request-scoped tenancy authorization. It never creates, kills or deletes.
+func (s *Service) ReconcileCleanupUnknown(ctx context.Context) (int, error) {
+	rows, err := s.q(ctx).QueryContext(ctx, `SELECT DISTINCT run_id FROM project_activity WHERE released_at IS NULL AND phase='cleanup_unknown' AND run_id IS NOT NULL ORDER BY run_id`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return 0, err
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	checked := 0
+	for _, id := range ids {
+		if _, err := s.reconcile(ctx, id); err != nil {
+			// A single unavailable target must not prevent other projects from
+			// receiving their next observation.
+			continue
+		}
+		checked++
+	}
+	return checked, nil
+}
+
+func (s *Service) reconcile(ctx context.Context, id string) (*ReconcileResult, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	out := &ReconcileResult{Reasons: []Reason{}}
@@ -277,11 +313,72 @@ func (s *Service) Reconcile(ctx context.Context, id string) (*ReconcileResult, e
 		if err != nil {
 			return err
 		}
+		ledgersClear := true
+		for _, resource := range resources {
+			if !verified[resource.ID] {
+				ledgersClear = false
+				break
+			}
+		}
+		var pendingTargets int
+		if err := q.QueryRowContext(tx, "SELECT COUNT(*) FROM run_retry_external_targets WHERE attempt_id=? AND state IN ('running','outcome_unknown')", id).Scan(&pendingTargets); err != nil {
+			return err
+		}
+		rewriteControl := func(n NodeRef, r *nodeRecord, o Outcome, reason string) error {
+			cipher, err := s.seal("checkpoint", l.root, id+":"+n.Key, o)
+			if err != nil {
+				return err
+			}
+			var used int64
+			if err = q.QueryRowContext(tx, "SELECT checkpoint_bytes FROM run_retry_lineages WHERE root_id=?", l.root).Scan(&used); err != nil {
+				return err
+			}
+			if used-int64(len(r.cipher))+int64(len(cipher)) > 31<<20 {
+				cipher = nil
+			}
+			if _, err = q.ExecContext(tx, "UPDATE run_retry_lineages SET checkpoint_bytes=checkpoint_bytes-?+? WHERE root_id=?", len(r.cipher), len(cipher), l.root); err != nil {
+				return err
+			}
+			if _, err = q.ExecContext(tx, "UPDATE run_retry_nodes SET status=?,ciphertext=?,complete=0,reusable=0,resources_drained=1,reason_code=? WHERE attempt_id=? AND node_key=?", o.Status, cipher, reason, id, n.Key); err != nil {
+				return err
+			}
+			r.status, r.cipher, r.reason = o.Status, cipher, reason
+			r.complete, r.reusable, r.drained = false, false, true
+			return nil
+		}
 		for _, n := range l.graph.Nodes {
 			if n.ControlKey != "cleanup" && n.ControlKey != "services" && n.ControlKey != "barrier" {
 				continue
 			}
 			r := records[n.Key]
+			// Older versions recorded successful no-op cleanup as not drained.
+			// Repair only this explicit known outcome after all ledgers are clear.
+			if n.ControlKey == "cleanup" && r.owner != "" && !r.drained && r.status == "success" {
+				o, openErr := s.outcome(tx, l, n, r)
+				if openErr == nil && (o.ExternalOutcome == "none" || o.ExternalOutcome == "verified") {
+					if _, err := q.ExecContext(tx, "UPDATE run_retry_nodes SET resources_drained=1,reason_code='resources_verified' WHERE attempt_id=? AND node_key=? AND resources_drained=0", id, n.Key); err != nil {
+						return err
+					}
+					r.drained = true
+				}
+			}
+			// Older remote-stage checkpoints recorded cleanup as failed/none
+			// whenever a business job failed or was canceled. A real unverified
+			// cleanup is recorded as outcome_unknown/unknown, so this legacy
+			// pattern is safe to close once every resource ledger is clear.
+			if n.ControlKey == "cleanup" && r.owner != "" && !r.drained && r.status == "failed" && ledgersClear && pendingTargets == 0 {
+				o, openErr := s.outcome(tx, l, n, r)
+				if openErr == nil && o.ExternalOutcome == "none" {
+					o.Status = "success"
+					o.ExternalOutcome = "verified"
+					o.ReasonCode = "resources_verified"
+					o.Complete = false
+					o.Reusable = false
+					if err = rewriteControl(n, &r, o, "resources_verified"); err != nil {
+						return err
+					}
+				}
+			}
 			if r.owner == "" || r.drained || (r.status != "running" && r.status != "outcome_unknown") {
 				continue // Observations cannot rewrite completed historical outcomes.
 			}
@@ -316,21 +413,7 @@ func (s *Service) Reconcile(ctx context.Context, id string) (*ReconcileResult, e
 				}
 			}
 			o := Outcome{Status: state, ExecutionMode: "real", ExternalOutcome: external, ReasonCode: "resources_verified", Complete: false, Reusable: false}
-			cipher, err := s.seal("checkpoint", l.root, id+":"+n.Key, o)
-			if err != nil {
-				return err
-			}
-			var used int64
-			if err = q.QueryRowContext(tx, "SELECT checkpoint_bytes FROM run_retry_lineages WHERE root_id=?", l.root).Scan(&used); err != nil {
-				return err
-			}
-			if used-int64(len(r.cipher))+int64(len(cipher)) > 31<<20 {
-				cipher = nil
-			}
-			if _, err = q.ExecContext(tx, "UPDATE run_retry_lineages SET checkpoint_bytes=checkpoint_bytes-?+? WHERE root_id=?", len(r.cipher), len(cipher), l.root); err != nil {
-				return err
-			}
-			if _, err = q.ExecContext(tx, "UPDATE run_retry_nodes SET status=?,ciphertext=?,complete=0,reusable=0,resources_drained=1,reason_code='resources_verified' WHERE attempt_id=? AND node_key=?", state, cipher, id, n.Key); err != nil {
+			if err = rewriteControl(n, &r, o, "resources_verified"); err != nil {
 				return err
 			}
 		}

@@ -135,7 +135,7 @@ describe('ConfirmDialog', () => {
   })
 })
 
-it('the confirmation backdrop cancels only its own outside click', async () => {
+it('the confirmation backdrop no longer cancels its own outside click', async () => {
   const confirm = useConfirm()
   const wrapper = mount(ConfirmDialog, { attachTo: document.body })
   try {
@@ -144,6 +144,8 @@ it('the confirmation backdrop cancels only its own outside click', async () => {
     dialogEl()!.click()
     expect(confirm.pending.value).not.toBeNull()
     document.querySelector<HTMLElement>('.cfm-overlay')!.click()
+    expect(confirm.pending.value).not.toBeNull()
+    dialogEl()!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
     await expect(result).resolves.toBe(false)
   } finally {
     wrapper.unmount()

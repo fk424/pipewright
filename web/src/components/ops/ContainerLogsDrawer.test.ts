@@ -186,6 +186,11 @@ it('clears only loaded container logs and closes from each actual drawer control
   expect(view.text()).not.toContain('line 1')
   expect(vi.mocked(getServerLogs).mock.calls).toHaveLength(historyCalls)
   await view.get('.drawer__close').trigger('click')
-  await view.get('.drawer-scrim').trigger('click')
+  const scrim = view.get<HTMLElement>('.drawer-scrim').element
+  for (const type of ['pointerdown', 'pointerup']) {
+    const event = new MouseEvent(type, { button: 0, clientX: 1, clientY: 1 })
+    Object.assign(event, { pointerId: 1 })
+    scrim.dispatchEvent(event)
+  }
   expect(view.emitted('close')).toHaveLength(2)
 })

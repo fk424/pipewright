@@ -58,6 +58,8 @@ export default {
   typeSshKey: 'Clave SSH',
   typeSshPassword: 'Contraseña SSH',
   typeRegistry: 'Registro',
+  typeDnsToken: 'Token DNS',
+  typeGenericSecret: 'Secreto genérico',
 
   maskTitle: 'Valor enmascarado (puedes verlo al editar)',
   maskAria: 'Enmascarado: {value}',

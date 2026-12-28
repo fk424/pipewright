@@ -8,6 +8,7 @@ function build(): BuildConfig {
   return {
     model: 'dockerfile',
     dockerfilePath: 'Dockerfile',
+    defaultImage: 'alpine:3.20',
     toolchain: { language: '', version: '' },
     artifactType: 'image',
     vars: [],
@@ -47,6 +48,32 @@ describe('VarsCacheTab', () => {
       input.dispatchEvent(new Event('input', { bubbles: true }))
       await nextTick()
       expect(input.value).toBe('ab')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
+  it('keeps focus on the project default image while the parent echoes trimmed edits', async () => {
+    const Parent = defineComponent({
+      setup() {
+        const config = ref<BuildConfig>(build())
+        return () => h(VarsCacheTab, {
+          build: config.value,
+          credentials: [],
+          onUpdate: (next: BuildConfig) => { config.value = next },
+        })
+      },
+    })
+    const wrapper = mount(Parent, { attachTo: document.body })
+    try {
+      const input = wrapper.get('input[aria-label="默认执行镜像"]').element as HTMLInputElement
+      input.focus()
+      input.value = ' node:20 '
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      await nextTick()
+      expect(document.activeElement).toBe(input)
+      expect((wrapper.findComponent(VarsCacheTab).emitted('update')!.at(-1)![0] as BuildConfig).defaultImage).toBe('node:20')
     } finally {
       wrapper.unmount()
     }

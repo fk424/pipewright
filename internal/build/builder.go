@@ -58,6 +58,7 @@ type Builder struct {
 	settings             pipeline.SettingsService
 	vault                vault.Vault
 	driver               Driver
+	dockerHostResolver   func() string
 	cloner               repoCloner
 	// artStore 是制品库(Story 8-16):非 nil 时构建后把 jar/dist 真字节归档,产物 reference 改存句柄;
 	// nil 则保持旧行为(reference=文件名占位)。由 main 注入(WithArtifactStore)。
@@ -116,6 +117,22 @@ func WithUnavailableLocalDriver() BuilderOption {
 			b.driver = &shellDriver{bin: "docker", cmdr: unavailableLocalCommander{}}
 		}
 	}
+}
+
+// WithDockerHost binds the Docker CLI to an explicitly configured daemon.
+func WithDockerHost(host string) BuilderOption {
+	return func(b *Builder) {
+		if strings.TrimSpace(host) == "" {
+			return
+		}
+		if d, ok := b.driver.(*shellDriver); ok && d.bin == "docker" {
+			d.cmdr = dockerHostCommander{inner: d.cmdr, host: strings.TrimSpace(host)}
+		}
+	}
+}
+
+func WithDockerHostResolver(resolve func() string) BuilderOption {
+	return func(b *Builder) { b.dockerHostResolver = resolve }
 }
 
 // WithCloner 注入克隆器(测试用放行 file:// 的夹具 / stub cloner)。
@@ -203,6 +220,9 @@ func NewBuilder(projects project.Service, settings pipeline.SettingsService, v v
 			return nil, err
 		}
 		b.driver = drv
+	}
+	if d, ok := b.driver.(*shellDriver); ok && d.bin == "docker" {
+		d.dockerHost = b.dockerHostResolver
 	}
 	return b, nil
 }
@@ -360,7 +380,7 @@ func (b *Builder) Run(ctx context.Context, r *run.Run, sink run.StepSink) error 
 		if err := sink.StepRunning(ctx, ordinal); err != nil {
 			return err
 		}
-		cs.Env = appendSourceEnv(ctx, r, scriptEnv(settings, r.Trigger.ResolvedEnvironment, r.Trigger.Params, nil, cs.Env))
+		cs.Env = scriptEnvironment(ctx, r, proj, settings, nil, cs.Env)
 		b.restoreCache(ctx, b.lineSink(sink, ordinal), cc, r.Trigger.Branch, workspace)
 		serr := b.scriptEvidenceBuilder(sink).runScriptStep(ctx, sink, ordinal, cs, workspace, cc)
 		if serr != nil {

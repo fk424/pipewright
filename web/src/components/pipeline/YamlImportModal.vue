@@ -17,6 +17,7 @@ import {useAuthorizedRequestScope} from '../../composables/useAuthorizedRequestS
 import { importPipeline, type PipelineDTO } from '../../api/pipeline'
 import { HttpError } from '../../api/http'
 import { useProjectConfigCommit } from '../../composables/useProjectConfigRevisions'
+import { useEscapeKey } from '../../composables/useEscapeKey'
 
 const props = defineProps<{
   projectId: string
@@ -41,6 +42,8 @@ const emit = defineEmits<{
   /** A successful save (save=true): parent reloads pipeline + settings. */
   (e: 'saved', dto: PipelineDTO): void
 }>()
+
+useEscapeKey(() => { if (!locked.value) emit('close') })
 
 const STARTER = `version: 1
 stages:
@@ -164,14 +167,11 @@ function loadStarter(): void {
   yamlText.value = STARTER
 }
 
-function onBackdrop(e: MouseEvent): void {
-  if (!locked.value && e.target === e.currentTarget) emit('close')
-}
 const scope=useAuthorizedRequestScope({action:'pipeline.edit',resourceId:props.projectId},()=>{generation++;yamlText.value='';errorMsg.value='';previewedStageCount.value=null;if(alive)emit('close')})
 </script>
 
 <template>
-  <div v-if="scope.active()" class="yi-backdrop" role="dialog" aria-modal="true" aria-labelledby="yi-title" @mousedown="onBackdrop">
+  <div v-if="scope.active()" class="yi-backdrop" role="dialog" aria-modal="true" aria-labelledby="yi-title">
     <div class="yi-modal">
       <header class="yi-head">
         <div>

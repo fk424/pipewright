@@ -370,3 +370,27 @@ func TestReleaseNoSecretInMessage(t *testing.T) {
 		}
 	}
 }
+
+func TestDeployReleaseDoesNotGenerateRuntimeEnvFile(t *testing.T) {
+	db := testDB(t)
+	rsvc := run.New(db)
+	fs := &fakeFS{}
+	tgt := newFakeTarget(fs)
+	srv := seedServer(t, tgt, "web-1")
+	runID, artID := seedSuccessRunWithArtifact(t, db, rsvc, run.ArtifactDist, "dist/shop.tar.gz")
+	res, err := New(tgt, rsvc).Deploy(context.Background(), DeployInput{
+		RunID: runID, ArtifactID: artID, ServerIDs: []string{srv.ID},
+		Config: map[string]string{"releaseBase": "/srv/shop", "runtimeEnvFile": ".env.runtime"},
+	})
+	if err != nil || res[0].Status != run.TargetSuccess {
+		t.Fatalf("Deploy: %+v %v", res, err)
+	}
+	if len(tgt.uploads) != 0 {
+		t.Fatalf("deploy_ssh must not generate runtime env files: %v", keysOf(tgt.uploads))
+	}
+	for _, cmd := range fs.calls {
+		if strings.Contains(strings.Join(cmd, " "), ".env.runtime") {
+			t.Fatalf("deploy_ssh must not touch .env.runtime: %v", cmd)
+		}
+	}
+}

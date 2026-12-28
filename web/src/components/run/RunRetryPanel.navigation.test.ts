@@ -81,7 +81,7 @@ describe('exact read-only recovery navigation controls',()=>{
     assertReadOnly(state)
   })
 
-  it('only closes on actual recovery backdrop or Escape and restores the invoking focus',async()=>{
+  it('closes only on Escape and stays open on backdrop, restoring the invoking focus',async()=>{
     const state=fixture()
     state.error.value='retry_conflict'
     const {view}=await render(state)
@@ -91,15 +91,14 @@ describe('exact read-only recovery navigation controls',()=>{
     await view.get('.retry-panel').trigger('click')
     expect(view.find('.retry-panel').exists()).toBe(true)
     await view.get('.retry-overlay').trigger('click')
-    expect(view.find('.retry-panel').exists()).toBe(false)
-    expect(document.activeElement).toBe(view.get('.retry-closed-error button').element)
-    await view.get('.retry-closed-error button').trigger('click')
+    expect(view.find('.retry-panel').exists()).toBe(true)
     await view.get('.retry-overlay').trigger('keydown',{key:'Escape'})
     expect(view.find('.retry-panel').exists()).toBe(false)
+    expect(document.activeElement).toBe(view.get('.retry-closed-error button').element)
     assertReadOnly(state)
   })
 
-  it('does not restore recovery focus into a changed team after an actual backdrop click',async()=>{
+  it('does not restore recovery focus into a changed team after closing with Escape',async()=>{
     const state=fixture()
     state.error.value='retry_conflict'
     const {view}=await render(state)
@@ -108,7 +107,7 @@ describe('exact read-only recovery navigation controls',()=>{
     document.body.append(focusOutside)
     try {
       focusOutside.focus()
-      view.get<HTMLElement>('.retry-overlay').element.click()
+      view.get<HTMLElement>('.retry-overlay').element.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}))
       usePermissionStore().setTeam('other')
       await flushPromises()
       expect(view.find('.retry-panel').exists()).toBe(false)

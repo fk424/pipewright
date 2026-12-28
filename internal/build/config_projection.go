@@ -41,22 +41,23 @@ func configArtifactPaths(j pipeline.Job) (configArtifactProjection, error) {
 
 // CheckConfigJobEdit compares only the runtime projection of the selected job.
 // Allowed build-container changes are distinct from protected script images.
-func CheckConfigJobEdit(before, after pipeline.Job, defaults pipeline.Cache, kind string) error {
+func CheckConfigJobEdit(before, after pipeline.Job, defaults pipeline.Cache, defaultImage, kind string) error {
 	if before.ID != after.ID || before.Type != after.Type || !reflect.DeepEqual(before.Needs, after.Needs) {
 		return ErrConfigTemplateCoupled
 	}
 	if !reflect.DeepEqual(parseCacheConfig(before, defaults), parseCacheConfig(after, defaults)) {
 		return ErrConfigTemplateCoupled
 	}
+	projectDefaults := &pipeline.Settings{Build: pipeline.BuildConfig{DefaultImage: defaultImage}}
 	if kind == "step.set_limits" {
 		if !isScriptJob(before.Type) {
 			return ErrConfigUnsupportedField
 		}
-		a, e := scriptStepFromJob(before)
+		a, e := scriptStepFromJob(before, projectDefaults)
 		if e != nil {
 			return ErrConfigTemplateCoupled
 		}
-		b, e := scriptStepFromJob(after)
+		b, e := scriptStepFromJob(after, projectDefaults)
 		if e != nil {
 			return ErrConfigTemplateCoupled
 		}
@@ -177,6 +178,12 @@ func ConfigJobKind(t string) string {
 	if isScriptJob(t) {
 		return "script"
 	}
+	if isWriteFileJob(t) {
+		return "write_file"
+	}
+	if isPackageFilesJob(t) {
+		return "package_files"
+	}
 	if isBuildImageJob(t) {
 		return "build_image"
 	}
@@ -208,12 +215,16 @@ func ConfigExecutionIssues(spec pipeline.Spec) []pipeline.Issue {
 		for _, j := range st.Jobs {
 			switch {
 			case isScriptJob(j.Type):
-				p, e := scriptStepFromJob(j)
+				p, e := scriptStepFromJob(j, nil)
 				if e != nil {
 					issues = append(issues, pipeline.Issue{Severity: pipeline.SeverityError, Code: "script_incomplete"})
 				} else {
 					issues = append(issues, pipeline.ValidateExecutionScript(p)...)
 				}
+			case isWriteFileJob(j.Type):
+				issues = append(issues, ValidateWriteFileJob(j)...)
+			case isPackageFilesJob(j.Type):
+				issues = append(issues, ValidatePackageFilesJob(j)...)
 			case isBuildImageJob(j.Type):
 				issues = append(issues, pipeline.ValidateExecutionBuild(configBuildConfig(j, nil))...)
 			}

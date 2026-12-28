@@ -76,7 +76,7 @@ export default {
   envServerUnavailable: "접근 불가 또는 삭제됨",
   envEnvVars: '환경 변수',
   envVarKeyAria: '변수 키',
-  envEnvVarsHint: "빌드/스크립트용이며 같은 이름의 프로젝트 변수를 덮어씁니다. 노드 env가 우선합니다. 원격 Docker 런타임에는 주입하지 않습니다.",
+  envEnvVarsHint: "빌드/스크립트용 접두사 없는 환경 변수 이름이며 기존 PW_PROJ_VAR_*, PW_ENV_VAR_*, PW_PARAM_* 별칭도 유지됩니다. 환경/자격 증명 변수는 같은 이름의 프로젝트 변수를 덮어쓰고 노드 env(script.env 포함)가 우선합니다. Vault 참조는 실행 시점에 확인됩니다.",
   envRegistryCredUnavailable: "{id} (사용 불가)",
   envRegistryCredWarning: "레지스트리 자격 증명에 접근할 수 없거나 삭제되었거나 유형이 다릅니다. 참조는 유지됩니다.",
   envVaultCredAria: 'Vault 자격 증명',
@@ -105,6 +105,9 @@ export default {
   // ─── VarsCacheTab ──────────────────────────────────────────────
   vcBuildVars: "프로젝트 변수(빌드/스크립트)",
   vcBuildVarsSub: "프로젝트 기본값입니다. 선택한 환경의 동일 이름 값이 덮어쓰고 노드 env가 우선합니다. 비밀 값은 Vault 참조를 사용합니다.",
+  vcDefaultImage: "프로젝트 기본 실행 이미지",
+  vcDefaultImageSub: "이미지를 지정하지 않은 스크립트 노드는 이 이미지의 컨테이너에서 실행됩니다. 노드에 명시한 이미지가 우선합니다.",
+  vcDefaultImageAria: "기본 실행 이미지",
   vcColKey: '키',
   vcColValueRef: '값 / 참조',
   vcColSource: '소스',

@@ -98,22 +98,27 @@ function hydrate(job: PipelineJob): void {
 /** Recompute typed config + raw extras for a given type, preserving all values. */
 function splitOnType(
   type: string,
-  config: Record<string, string>,
+  config: Record<string, any>,
   repickView = true,
 ): void {
-  const { extras } = splitConfig(type, config);
+  const { extras } = splitConfig(type, config as Record<string, string>);
   const typed: Record<string, string> = {};
   for (const [k, v] of Object.entries(config)) {
     if (!extras.some(([ek]) => ek === k))
       typed[k] =
         type === "deploy_kubernetes" && typeof v !== "string"
           ? JSON.stringify(v)
-          : v;
+          : typeof v === "string" ? v : "";
+  }
+  // Explicitly represent inline write_file content. Empty is retained as a
+  // legacy read value only; new and edited configs are saved as "text".
+  if (type === "write_file" && (!typed.contentSource || typed.contentSource === "")) {
+    typed.contentSource = "text";
   }
   typedConfig.value = typed;
   extraRows.value = extras.map(([k, v]) => ({ _key: ++_kvSeq, k, v }));
   showAdvanced.value = extras.length > 0;
-  if (repickView) pickViewMode(config);
+  if (repickView) pickViewMode(config as Record<string, string>);
 }
 
 // Hydrate save responses, but keep the command draft when the selection is unchanged.
@@ -188,8 +193,14 @@ function pickViewMode(config: Record<string, string>): void {
 const visibleFields = computed<JobField[]>(() => {
   if (["git_source", "deploy_kubernetes"].includes(localType.value)) return [];
   if (!spec.value) return [];
+  const config = { ...typedConfig.value };
+  if (localType.value === "write_file") {
+    // Treat legacy empty/missing values as the explicit inline mode while
+    // evaluating conditions. The custom node name is never used here.
+    config.contentSource = config.contentSource === "file" ? "file" : "text";
+  }
   return spec.value.fields.filter((f) => {
-    if (f.when && !f.when(typedConfig.value)) return false;
+    if (f.when && !f.when(config)) return false;
     if (viewMode.value === "steps" && STEP_OWNED_KEYS.has(f.key)) return false;
     return true;
   });
@@ -231,7 +242,7 @@ function onStepsUpdate(patch: {
 // 经 applyPromotedValues 写回 config.params 文本。原始视图收进可折叠「高级」入口兜底。
 
 /** 当前完整 config(typed + extras 合并),供 studio 解析提升参数定义/值。 */
-const liveConfig = computed<Record<string, string>>(() => currentConfig());
+const liveConfig = computed<Record<string, string>>(() => currentConfig() as Record<string, string>);
 
 /** 是否工作室节点(templated 或带 __studio)。 */
 const isStudio = computed<boolean>(() =>
@@ -346,6 +357,17 @@ const artifactSourceOptions = computed(() => {
   }
   for (const stage of props.stages ?? []) {
     for (const job of stage.jobs) {
+      if (job.type.trim() === "package_files") {
+        options.push({
+          value: JSON.stringify({
+            stageId: stage.id,
+            jobId: job.id,
+            declarationIndex: 0,
+          }),
+          label: `${stage.name} / ${job.name} / ${job.config?.outputName?.trim() || "dist.tgz"}`,
+        });
+        continue;
+      }
       let declarations: { path: string; name?: string }[] = [];
       if (job.config?.artifacts) {
         try {
@@ -359,10 +381,10 @@ const artifactSourceOptions = computed(() => {
           /* The raw editor will report malformed declarations on save. */
         }
       } else if (job.config?.artifactPath) {
-        declarations = job.config.artifactPath
+        declarations = String(job.config.artifactPath)
           .split(/\r?\n/)
-          .filter((path) => path.trim())
-          .map((path) => ({ path }));
+          .filter((path: string) => path.trim())
+          .map((path: string) => ({ path }));
       }
       declarations.forEach((declaration, declarationIndex) => {
         options.push({
@@ -414,7 +436,9 @@ function selectValue(field: JobField): string {
     fieldValue("artifactSource")
   )
     return imageSource.value.source.selector;
-  const v = typedConfig.value[field.key];
+  const v = field.key === "contentSource" && localType.value === "write_file"
+    ? (typedConfig.value.contentSource === "file" ? "file" : "text")
+    : typedConfig.value[field.key];
   if (v) return v;
   return field.options?.[0]?.value ?? "";
 }
@@ -448,15 +472,28 @@ function setCacheInheritance(inherit: boolean): void {
 
 function setField(key: string, value: string): void {
   const previous = fieldValue(key);
-  updateLocal(key, value);
+  const next = { ...typedConfig.value, [key]: value };
   if (key === "artifactType" && value !== previous) {
-    updateLocal("artifactSource", "");
+    next.artifactSource = "";
   }
+  if (key === "contentSource" && value !== previous) {
+    // Keep both drafts while editing. The inactive field is removed only when
+    // the pipeline/custom-node is actually persisted.
+    if (value === "file") {
+      next.contentSource = "file";
+    } else {
+      next.contentSource = "text";
+    }
+  }
+  typedConfig.value = next;
   flush();
 }
 
 function referenceWarning(field: JobField): string {
   const value = fieldValue(field.key);
+  if (field.required && !value.trim()) {
+    return t("pipelineJob.fieldRequired");
+  }
   if (fieldValue("localDocker") === "true") {
     if (
       field.key === "localDocker" &&
@@ -527,8 +564,24 @@ function extrasToObject(rows: KVRow[]): Record<string, string> {
 // ─── Flush ─────────────────────────────────────────────────────────────────────
 
 /** Build the full config object from typed form + advanced extras (typed wins on conflict). */
-function currentConfig(): Record<string, string> {
-  return { ...extrasToObject(extraRows.value), ...typedConfig.value };
+function currentConfig(): Record<string, any> {
+  const config: Record<string, any> = { ...extrasToObject(extraRows.value), ...typedConfig.value };
+  if (localType.value === "write_file" && (!config.contentSource || config.contentSource === "")) {
+    config.contentSource = "text";
+  }
+  if (getJobTypeSpec(localType.value)?.fields.some((field) => field.key === "image")) {
+    const image = typeof config.image === "string" ? config.image.trim() : "";
+    config.image = image === "" ? null : config.image;
+  }
+  return config;
+}
+
+/** Remove the inactive write_file field only at a real persistence boundary. */
+function persistedConfig(): Record<string, any> {
+  const config = currentConfig();
+  if (config.contentSource === "file") delete config.content;
+  else delete config.contentFile;
+  return config;
 }
 
 function flush(): void {
@@ -597,7 +650,7 @@ async function confirmSave(event: Event): Promise<void> {
       description: saveDesc.value.trim(),
       nodeType: localType.value.trim() || props.job.type,
       summary: localSummary.value,
-      config: currentConfig(),
+       config: persistedConfig(),
     },scope.requestOptions));
     if (!current()) return;
     saveOk.value = true;
@@ -853,7 +906,9 @@ watch(
           :data-config-key="field.key"
         >
           <div class="drawer-field-heading">
-            <div class="drawer-field-label">{{ field.label }}</div>
+            <div class="drawer-field-label">
+              {{ field.label }}<span v-if="field.required" class="drawer-field-required" aria-hidden="true">*</span>
+            </div>
             <button
               v-if="field.key === 'commands' && field.kind === 'textarea'"
               type="button"
@@ -958,7 +1013,7 @@ watch(
           <label v-else-if="field.kind === 'toggle'" class="drawer-toggle">
             <input
               type="checkbox"
-              :checked="fieldValue(field.key) === 'true'"
+              :checked="(fieldValue(field.key) || field.defaultValue) === 'true'"
               :aria-label="field.label"
               @change="
                 setField(

@@ -4,6 +4,7 @@ export default {
   subtitle: '跨项目共享的流水线模板、变量组与自定义节点 · 一处定义,处处复用',
   newGroup: '+ 新建变量组',
   newStudioNode: '+ 新建工作室节点',
+  newNode: '+ 新建自定义节点',
 
   // ─── segmented tabs ────────────────────────────────────────────
   segAria: '复用库分类',
@@ -39,7 +40,7 @@ export default {
 
   // ─── custom nodes ──────────────────────────────────────────────
   emptyNodesTitle: '还没有自定义节点',
-  emptyNodesHint: '点右上「新建工作室节点」用低代码方式组合步骤 + 提升参数,沉淀成可复用节点;或在流水线编辑器里把任意节点配好参数后点「存为自定义节点」。之后在任意流水线的节点选择器一键复用。',
+  emptyNodesHint: '选择任务类型创建可复用节点：脚本模板可在工作室组合步骤，其他任务类型可配置其参数。',
   moreParams: '+{n} 个参数…',
   noParams: '无参数',
 
@@ -58,6 +59,17 @@ export default {
 
   // ─── custom-node editor ────────────────────────────────────────
   editNode: '编辑自定义节点',
+  createNode: '新建自定义节点',
+  continue: '继续',
+  studioTypeHint: '脚本模板进入 Custom Node Studio 编辑步骤。',
+  configTypeHint: '此类型使用参数编辑器；创建后可继续修改参数。',
+  typeFieldsHint: '以下字段来自该任务类型的定义；仅填写的字段会保存到复用节点。运行时由对应执行器读取。',
+  unsetField: '未设置',
+  fieldAdvancedParams: '其他配置（高级）',
+  advancedParamsHint: '仅执行器识别的键会生效；这里保留现有扩展字段，不会自动执行任意参数。',
+  otherType: '其他任务类型…',
+  otherTypePlaceholder: '输入任务类型标识',
+  valuePlaceholder: '参数值',
   fieldSummaryOptional: '摘要(可选)',
   fieldUnderlyingType: '底层类型',
   underlyingTypeHint: '底层任务类型不可更改',
@@ -78,6 +90,7 @@ export default {
   confirmDeleteNode: '删除自定义节点「{name}」?此操作不可撤销。',
   deletedNode: '已删除自定义节点「{name}」',
   updatedNode: '已更新自定义节点「{name}」',
+  createdNode: '已创建自定义节点「{name}」',
   groupNameRequired: '变量组名称不能为空',
   nodeNameRequired: '自定义节点名称不能为空',
   deleteFailed: '删除失败',

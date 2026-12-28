@@ -2,6 +2,7 @@ package build
 
 import (
 	"context"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -110,6 +111,57 @@ func TestScriptStepFailureSetsFailureLog(t *testing.T) {
 	// 失败步骤之后不应 emit 产物。
 	if len(sink.artifacts) != 0 {
 		t.Fatalf("脚本步骤失败不应 emit 产物")
+	}
+}
+
+func TestContainerScriptTraceInterleavesCommandsAndResults(t *testing.T) {
+	drv := &recordingDriver{}
+	b := &Builder{driver: drv}
+	step := pipeline.PipelineStep{
+		Name: "meta", Type: pipeline.StepTypeScript, Image: "alpine:3.20",
+		Commands: []string{
+			`echo "Pipewright project and run metadata"`,
+			`echo "PIPEWRIGHT_PROJECT_ID=$PIPEWRIGHT_PROJECT_ID"`,
+		},
+	}
+	if err := b.runScriptOnDriver(context.Background(), drv, nil, step, t.TempDir()); err != nil {
+		t.Fatalf("runScriptOnDriver: %v", err)
+	}
+	if len(drv.gotCmd) != 3 || drv.gotCmd[0] != "sh" || drv.gotCmd[1] != "-c" {
+		t.Fatalf("unexpected container command: %v", drv.gotCmd)
+	}
+	cmd := exec.Command("sh", "-c", drv.gotCmd[2])
+	cmd.Env = append(cmd.Environ(), "PIPEWRIGHT_PROJECT_ID=77ac")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("execute container trace script: %v\n%s", err, out)
+	}
+	output := string(out)
+	ordered := []string{
+		`+ echo "Pipewright project and run metadata"`,
+		"Pipewright project and run metadata",
+		`+ echo "PIPEWRIGHT_PROJECT_ID=$PIPEWRIGHT_PROJECT_ID"`,
+		"PIPEWRIGHT_PROJECT_ID=77ac",
+	}
+	last := -1
+	for _, want := range ordered {
+		idx := strings.Index(output, want)
+		if idx < 0 {
+			t.Fatalf("output missing %q:\n%s", want, output)
+		}
+		if idx <= last {
+			t.Fatalf("output not interleaved in command order (%q):\n%s", want, output)
+		}
+		last = idx
+	}
+
+	failScript := containerScriptTraceWrapper([]string{"false", `echo "should-not-run"`})
+	out, err = exec.Command("sh", "-c", failScript).CombinedOutput()
+	if err == nil {
+		t.Fatalf("container trace script must preserve set -e failure: %s", out)
+	}
+	if strings.Contains(string(out), "should-not-run") {
+		t.Fatalf("set -e did not stop after failing command: %s", out)
 	}
 }
 

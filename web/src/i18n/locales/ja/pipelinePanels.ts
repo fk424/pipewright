@@ -76,7 +76,7 @@ export default {
   envServerUnavailable: "アクセス不可または削除済み",
   envEnvVars: '環境変数',
   envVarKeyAria: '変数キー',
-  envEnvVarsHint: "ビルド/スクリプト用。同名のプロジェクト変数を上書きし、ノードの env が優先されます。リモート Docker ランタイムには注入しません。",
+  envEnvVarsHint: "ビルド/スクリプト用の接頭辞なしの環境変数名。従来の別名 PW_PROJ_VAR_*、PW_ENV_VAR_*、PW_PARAM_* も保持されます。環境/資格情報変数は同名のプロジェクト変数を上書きし、ノードの env（script.env を含む）が優先されます。Vault 参照は実行時に解決されます。",
   envRegistryCredUnavailable: "{id}（利用不可）",
   envRegistryCredWarning: "レジストリ認証情報はアクセス不可、削除済み、または種類が不一致です。参照は保持されています。",
   envVaultCredAria: 'Vault 認証情報',
@@ -105,6 +105,9 @@ export default {
   // ─── VarsCacheTab ──────────────────────────────────────────────
   vcBuildVars: "プロジェクト変数（ビルド/スクリプト）",
   vcBuildVarsSub: "プロジェクトのデフォルト値。選択した環境の同名値で上書きされ、ノードの env が優先されます。シークレットは Vault 参照を使用します。",
+  vcDefaultImage: "プロジェクトのデフォルト実行イメージ",
+  vcDefaultImageSub: "イメージ未指定のスクリプトノードはこのイメージのコンテナで実行されます。ノードで明示したイメージが優先されます。",
+  vcDefaultImageAria: "デフォルト実行イメージ",
   vcColKey: 'キー',
   vcColValueRef: '値 / 参照',
   vcColSource: 'ソース',

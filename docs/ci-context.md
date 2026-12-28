@@ -16,9 +16,10 @@
 | `CI_COMMIT_REF_NAME` | 本次运行选择的分支或引用；未指定时使用项目默认分支，两者均为空时该值为空。 |
 | `CI_COMMIT_AUTHOR` | 实际检出提交的作者名称，不包含邮箱。 |
 | `CI_COMMIT_SHA` | 实际检出提交的完整 SHA。 |
+| `PIPEWRIGHT_COMMIT_SHORT` | 实际提交的完整 SHA 前 7 位，与 `CI_COMMIT_ID` 相同；主要用于 `write_file` 内容或部署文件中的 `${PIPEWRIGHT_COMMIT_SHORT}` 占位替换。 |
 
-`CI_COMMIT_ID` 是便于展示的短标识，不保证全局唯一。需要精确识别提交时使用 `CI_COMMIT_SHA`。
-`CI_COMMIT_SHORT_SHA` 不作为系统变量自动注入，短 SHA 请使用 `CI_COMMIT_ID`。
+`CI_COMMIT_ID` 与 `PIPEWRIGHT_COMMIT_SHORT` 是便于展示的短标识，不保证全局唯一。需要精确识别提交时使用 `CI_COMMIT_SHA`。
+`CI_COMMIT_SHORT_SHA` 不作为系统变量自动注入，短 SHA 请使用 `CI_COMMIT_ID` 或 `PIPEWRIGHT_COMMIT_SHORT`。
 
 ## 运行环境
 
@@ -29,7 +30,7 @@
 | `PIPEWRIGHT_SELECTED_ENVIRONMENT` | 手动触发页面明确选择的环境名；留空表示没有手动选择。自动触发时始终为空。 |
 | `PIPEWRIGHT_RESOLVED_ENVIRONMENT` | 本次 Run 最终确定的环境名（手动选择或分支映射的结果）；未解析到环境时为空。 |
 
-例如手动选择 `prod`、分支映射到 `test` 时，两个值都是 `prod`；不手动选择时前者为空、后者为 `test`。这些变量是平台注入的上下文，运行参数或节点变量中的同名键不能覆盖它们。旧的 `TARGET_ENV` 运行参数不等同于手动选择来源。
+例如手动选择 `prod`、分支映射到 `test` 时，两个值都是 `prod`；不手动选择时前者为空、后者为 `test`。这些变量是平台注入的上下文，运行参数或节点变量中的同名键不能覆盖它们。旧的 `TARGET_ENV` 运行参数不等同于手动选择来源；如果运行参数显式提供了 `TARGET_ENV`，它会覆盖其他用户来源中的同名变量，但仍不能覆盖平台系统元数据。
 
 ```sh
 printf 'selected=%s resolved=%s\n' "$PIPEWRIGHT_SELECTED_ENVIRONMENT" "$PIPEWRIGHT_RESOLVED_ENVIRONMENT"
@@ -71,7 +72,39 @@ stages:
 示例会将这些值写入运行日志，使用前请确认仓库地址和提交信息适合公开给日志查看者。
 
 系统变量由平台注入，运行参数、流水线变量、环境变量或上游输出中的同名值不能覆盖它们。
-节点的 `script.env` 当前虽可解析，但脚本执行器尚未读取该配置，不应依赖它注入变量。
+
+## 环境变量合并与优先级
+
+脚本节点、远程脚本节点、写入文件节点和阶段后置步骤共存两套变量：无前缀的普通环境变量（如 `MYSQL_PASSWORD`）和原有带来源前缀的兼容别名（`PW_PROJ_VAR_*`、`PW_ENV_VAR_*`、`PW_PARAM_*` 及 `*_SECRET_*` 标记）。注入脚本的是进程环境变量（`KEY=VALUE`），不是 Shell 变量。普通变量按以下顺序合并，后者覆盖前者：
+
+1. 运行参数
+2. 上游 job 输出变量
+3. 项目变量（「变量与缓存」）
+4. 所选环境/凭据变量（「环境与凭据」）
+5. 节点级 env（矩阵变量与 `script.env`，`script.env` 优先）
+6. 运行参数中显式的 `TARGET_ENV`（覆盖上述所有用户来源）
+7. 平台系统变量与项目/运行元数据
+8. `PIPEWRIGHT_ENV`（内部步骤输出文件路径，最后注入）
+
+上述来源同时保留带前缀别名：项目变量生成 `PW_PROJ_VAR_<KEY>`，环境/凭据变量生成 `PW_ENV_VAR_<KEY>`，运行参数生成 `PW_PARAM_<KEY>`。凭据的前缀别名值仍为 `[REDACTED]`，并附带 `PW_PROJ_VAR_SECRET_<KEY>=true` 或 `PW_ENV_VAR_SECRET_<KEY>=true`；真实值只通过无前缀普通变量在执行时解析。
+
+`PIPEWRIGHT_*`、`CI_*`、`PIPELINE_ID`、`DATETIME`、`TIMESTAMP` 是系统保留名称：项目变量、环境变量、运行参数、上游输出和节点 env 中的同名键会被忽略，不能覆盖平台注入的值。`PW_PROJ_VAR_*`、`PW_ENV_VAR_*`、`PW_PARAM_*` 是生成别名的保留命名空间，用户来源中的同名原始键不会直接注入，仍可通过对应来源的兼容别名使用。`PIPEWRIGHT_ENV` 仅供步骤间输出回采使用。
+
+凭据变量以凭据库引用保存，不在流水线配置中保留明文；执行脚本时才解析真实值，并注册日志脱敏。选中的凭据缺失或解析失败时不会回退到低优先级的同名值。节点级 `script.env` 已参与上述合并，可直接用于脚本节点。
+
+## 部署文件与环境变量
+
+`deploy_ssh` 只负责上传并发布 `dist`/`jar`/`archive` 等产物以及执行部署命令，不会自动生成或覆盖 `.env.runtime`，也不识别 `runtimeEnvFile` 配置。需要随发布目录提供的环境文件应由前置 `write_file` 或脚本节点生成，并通过 `dist`/部署文件声明打包上传。
+
+`write_file` 节点在远程 Runner 主机工作区执行，每个节点只写一个文件：`filePath` 是相对工作区根目录的安全路径（支持 `.env` 等点文件，拒绝绝对路径、`..`、`.git` 和以 `-` 开头的路径）。节点有三种写入方式（按优先级从高到低）：
+
+- `contentFile`：从工作区读取一个源文件（路径相对工作区根目录，例如 `templates/env.template`），把其文本写入 `filePath`。源文件可以是仓库内已提交的文件，也可以是本次运行中前面节点生成的文件。
+- `content`：直接写文件文本，无需 `echo`/`print`。多行文本以字符串形式提供。
+- `commands`（兼容别名 `lines`）：每行只写输出命令（如 `echo` / `print`），不要写 `> file` 重定向；命令在执行前逐条以字面形式记录到日志，随后输出对应结果。
+
+`contentFile` 与 `content` 的文本都经 POSIX shell 的 heredoc 写入：默认（`expandVariables` 缺省或为真）`${VAR}` 与 `$VAR` 会按注入的环境变量展开（例如 `IMAGE_TAG=${PIPEWRIGHT_COMMIT_SHORT}` 会替换为短 SHA）；需要字面 `$` 时用 `\$` 转义（`\$VAR` / `\${VAR}` → 字面 `$VAR` / `${VAR}`，`\$\$` → 字面 `$$`）。设置 `expandVariables=false` 时改用带引号的 heredoc，整段原样写入、不做任何展开。
+
+无论哪种方式，节点都负责截断、创建父目录，并先写同目录临时文件再原子 `mv` 替换目标文件。节点会获得与脚本节点相同的无前缀环境变量和 `PW_PROJ_VAR_*` / `PW_ENV_VAR_*` / `PW_PARAM_*` 兼容别名，凭据只在执行时解析。`write_file` 不支持本地或未绑定 Runner 的执行，也不会在恢复重建路径中静默降级；其 `filePath` 自动视为生成文件，列入 `deploymentFiles` 时从 Runner 工作区读取并随部署文件包上传。固定模板的 `.env` 应由流水线中的 `write_file` 节点生成，而不是从仓库复制。
 
 ## 源码阶段与重试
 
@@ -89,7 +122,7 @@ stages:
 ## 适用范围与限制
 
 - 这些变量适用于真实 DAG 执行器中已支持的下游脚本节点及脚本后置步骤；远程 runner 的后置步骤和输出变量回采仍受现有能力限制。旧版 legacy 固定流程不提供此变量契约。
-- 变量不是任意 YAML 字段的模板替换，不会自动传入 Dockerfile 构建参数或 SSH 部署目标机。如需传递，须按对应构建或部署方式显式处理。
+- 变量不是任意 YAML 字段的模板替换，不会自动传入 Dockerfile 构建参数。SSH 部署目标机不会自动收到合并后的环境变量文件；需要时由 `write_file` 或脚本节点生成并通过 `deploymentFiles` 打包，且不会把变量自动展开进 `restartCommand` 等命令文本，需要在部署命令中引用该文件或显式读取。
 - `push_image` 的 `${COMMIT_SHA}` 是现有镜像 tag 字段专用模板，不等同于通用 YAML 中的 `${CI_COMMIT_SHA}` 替换。
 - 流水线即代码（PAC）当前先按分支读取 `.pipewright.yml`，再由源码节点确认提交。若两次读取之间分支发生变化，不能保证 YAML 与后续检出源码来自同一个提交。
 - `CI_COMMIT_SOURCE` 不携带 URL 用户信息、查询参数或片段，但提交标题、作者及仓库路径仍可能包含敏感内容；凭据应通过平台凭据系统管理，不应写入提交信息或普通变量。

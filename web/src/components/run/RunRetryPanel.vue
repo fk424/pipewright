@@ -426,7 +426,6 @@ async function confirmPlan() {
     <div
       v-if="open"
       class="retry-overlay"
-      @click.self="close"
       @keydown="keydown"
     >
       <section

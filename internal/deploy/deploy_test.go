@@ -31,6 +31,8 @@ type stubTarget struct {
 	calls [][]string
 	// uploads 记录 Upload 的 remotePath→字节(断言部署落的是真产物字节,非占位 reference)。
 	uploads map[string][]byte
+	// uploadErr 非 nil 时模拟 Upload 失败(测试运行时环境文件写入失败)。
+	uploadErr error
 }
 
 func (s *stubTarget) Get(_ context.Context, id string) (*target.Server, error) {
@@ -129,6 +131,9 @@ func (s *stubTarget) ExecInteractive(context.Context, string, []string) (target.
 
 // Upload 满足 target.Service(Story 8-16 制品库部署);桩捕获上传字节供断言「部署的是真字节」。
 func (s *stubTarget) Upload(_ context.Context, _ string, content io.Reader, remotePath string) error {
+	if s.uploadErr != nil {
+		return s.uploadErr
+	}
 	b, _ := io.ReadAll(content)
 	s.callMu.Lock()
 	if s.uploads == nil {

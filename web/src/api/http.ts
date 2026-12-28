@@ -14,6 +14,15 @@ import { bindConfigRevision } from './configRevision'
 export interface ApiError {
   code: string
   message: string
+  blockers?: Array<{
+    activityId: string
+    runId?: string
+    kind: string
+    phase: string
+    ownerEpoch: string
+    createdAt: number
+    heartbeatAt: number
+  }>
 }
 
 export class HttpError extends Error {

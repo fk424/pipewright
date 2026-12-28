@@ -138,6 +138,49 @@ func TestValidateType(t *testing.T) {
 	}
 }
 
+func TestGenericSecretLifecycleEncryptsPlaintext(t *testing.T) {
+	db := testDB(t)
+	v := New(db, testKey())
+	const secret = "database-password-not-for-storage"
+	cred, err := v.Create(CreateInput{
+		Name: "production database", Type: TypeGenericSecret, Scope: "prod", Secret: secret,
+	})
+	if err != nil {
+		t.Fatalf("Create generic secret: %v", err)
+	}
+	if cred.Type != TypeGenericSecret || cred.Scope != "prod" {
+		t.Fatalf("credential metadata = %+v", cred)
+	}
+	if strings.Contains(cred.MaskedValue, secret) {
+		t.Fatalf("masked value contains plaintext: %q", cred.MaskedValue)
+	}
+
+	var ciphertext string
+	if err := db.QueryRow(`SELECT ciphertext FROM credentials WHERE id = ?`, cred.ID).Scan(&ciphertext); err != nil {
+		t.Fatalf("read ciphertext: %v", err)
+	}
+	if strings.Contains(ciphertext, secret) {
+		t.Fatal("generic secret stored in plaintext")
+	}
+	got, err := v.Get(cred.ID)
+	if err != nil || got != secret {
+		t.Fatalf("Get generic secret = %q, %v", got, err)
+	}
+
+	rotated := "rotated-database-password"
+	updated, err := v.Update(cred.ID, UpdateInput{Secret: &rotated})
+	if err != nil {
+		t.Fatalf("Update generic secret: %v", err)
+	}
+	if strings.Contains(updated.MaskedValue, rotated) {
+		t.Fatalf("updated mask contains plaintext: %q", updated.MaskedValue)
+	}
+	got, err = v.Get(cred.ID)
+	if err != nil || got != rotated {
+		t.Fatalf("Get rotated generic secret = %q, %v", got, err)
+	}
+}
+
 func TestGitHTTPCredentialStoresUsernameAndSecretEncrypted(t *testing.T) {
 	db := testDB(t)
 	v := New(db, testKey())

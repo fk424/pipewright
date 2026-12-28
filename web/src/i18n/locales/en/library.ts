@@ -4,6 +4,7 @@ export default {
   subtitle: 'Pipeline templates, variable groups and custom nodes shared across projects · define once, reuse everywhere',
   newGroup: '+ New variable group',
   newStudioNode: '+ New studio node',
+  newNode: '+ New custom node',
 
   // ─── segmented tabs ────────────────────────────────────────────
   segAria: 'Library categories',
@@ -39,7 +40,7 @@ export default {
 
   // ─── custom nodes ──────────────────────────────────────────────
   emptyNodesTitle: 'No custom nodes yet',
-  emptyNodesHint: 'Click "New studio node" in the top right to compose steps and promote parameters in a low-code way into a reusable node; or configure any node in the pipeline editor and click "Save as custom node". You can then reuse it with one click from the node picker in any pipeline.',
+  emptyNodesHint: 'Choose a job type to create a reusable node. Compose script templates in the Studio or edit configuration for other job types.',
   moreParams: '+{n} more parameters…',
   noParams: 'No parameters',
 
@@ -58,6 +59,17 @@ export default {
 
   // ─── custom-node editor ────────────────────────────────────────
   editNode: 'Edit custom node',
+  createNode: 'New custom node',
+  continue: 'Continue',
+  studioTypeHint: 'Script templates open in Custom Node Studio.',
+  configTypeHint: 'This type uses the configuration editor. You can change its parameters later.',
+  typeFieldsHint: 'These fields come from the job type definition. Only entered values are saved; the matching executor reads them at runtime.',
+  unsetField: 'Not set',
+  fieldAdvancedParams: 'Other configuration (advanced)',
+  advancedParamsHint: 'Only recognized executor keys take effect. Existing extension fields remain editable; arbitrary parameters do not automatically run.',
+  otherType: 'Other job type…',
+  otherTypePlaceholder: 'Enter the job type identifier',
+  valuePlaceholder: 'Value',
   fieldSummaryOptional: 'Summary (optional)',
   fieldUnderlyingType: 'Underlying type',
   underlyingTypeHint: 'The underlying job type cannot be changed',
@@ -78,6 +90,7 @@ export default {
   confirmDeleteNode: 'Delete custom node "{name}"? This action cannot be undone.',
   deletedNode: 'Deleted custom node "{name}"',
   updatedNode: 'Updated custom node "{name}"',
+  createdNode: 'Created custom node "{name}"',
   groupNameRequired: 'Variable group name cannot be empty',
   nodeNameRequired: 'Custom node name cannot be empty',
   deleteFailed: 'Delete failed',

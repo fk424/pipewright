@@ -1,12 +1,14 @@
 package httpapi
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/huangchengsir/pipewright/internal/configstate"
 	"github.com/huangchengsir/pipewright/internal/pipeline"
 	"github.com/huangchengsir/pipewright/internal/tenancy"
 )
@@ -35,6 +37,7 @@ type toolchainDTO struct {
 type buildConfigDTO struct {
 	Model          string        `json:"model"`
 	DockerfilePath string        `json:"dockerfilePath"`
+	DefaultImage   string        `json:"defaultImage"`
 	Toolchain      toolchainDTO  `json:"toolchain"`
 	ArtifactType   string        `json:"artifactType"`
 	Vars           []buildVarDTO `json:"vars"`
@@ -100,6 +103,7 @@ func toSettingsDTO(st *pipeline.Settings) settingsDTO {
 	build := buildConfigDTO{
 		Model:          st.Build.Model,
 		DockerfilePath: st.Build.DockerfilePath,
+		DefaultImage:   st.Build.DefaultImage,
 		Toolchain:      toolchainDTO{Language: st.Build.Toolchain.Language, Version: st.Build.Toolchain.Version},
 		ArtifactType:   st.Build.ArtifactType,
 		Vars:           toBuildVarDTOs(st.Build.Vars),
@@ -213,6 +217,7 @@ func makeSavePipelineSettingsHandler(svc pipeline.SettingsService) http.HandlerF
 			Build struct {
 				Model          string `json:"model"`
 				DockerfilePath string `json:"dockerfilePath"`
+				DefaultImage   string `json:"defaultImage"`
 				Toolchain      struct {
 					Language string `json:"language"`
 					Version  string `json:"version"`
@@ -253,6 +258,7 @@ func makeSavePipelineSettingsHandler(svc pipeline.SettingsService) http.HandlerF
 		build := pipeline.BuildConfig{
 			Model:          req.Build.Model,
 			DockerfilePath: req.Build.DockerfilePath,
+			DefaultImage:   req.Build.DefaultImage,
 			Toolchain: pipeline.Toolchain{
 				Language: req.Build.Toolchain.Language,
 				Version:  req.Build.Toolchain.Version,
@@ -292,6 +298,21 @@ func makeSavePipelineSettingsHandler(svc pipeline.SettingsService) http.HandlerF
 
 		st, err := svc.Save(r.Context(), id, pipeline.SettingsInput{Build: build, Environments: envs, Steps: steps})
 		if err != nil {
+			if errors.Is(err, configstate.ErrBusy) {
+				var blockers []configstate.ActivityBlocker
+				var listErr error
+				if source, ok := svc.(interface{ ActivityDB() *sql.DB }); ok && source.ActivityDB() != nil {
+					blockers, listErr = configstate.ListActivityBlockers(r.Context(), source.ActivityDB(), id)
+				} else {
+					listErr = errors.New("settings database unavailable")
+				}
+				if listErr == nil {
+					writeJSON(w, http.StatusConflict, map[string]any{"error": map[string]any{
+						"code": "active_runs", "message": "项目仍有运行或资源清理未核验，暂不能保存配置。", "blockers": blockers,
+					}})
+					return
+				}
+			}
 			writeSettingsError(w, err)
 			return
 		}

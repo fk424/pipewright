@@ -26,7 +26,9 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/huangchengsir/pipewright/internal/target"
 )
 
@@ -130,6 +132,31 @@ func (c *sshCommander) Stream(ctx context.Context, name string, args []string, s
 		replayLines(res.Stderr, "stderr", onLine)
 	}
 	return res.ExitCode, nil
+}
+
+func (c *sshCommander) CreateEnvFile(ctx context.Context, content string) (string, func(), error) {
+	stdinExec, ok := c.execer.(remoteStdinExecer)
+	if !ok {
+		return "", nil, errEnvFileUnsupported
+	}
+	path := "/tmp/pw-env-" + uuid.NewString()
+	cmd := []string{"sh", "-c", `umask 077; cat > "$1"`, "pipewright-env", path}
+	res, err := stdinExec.ExecWithStdin(ctx, c.serverID, cmd, strings.NewReader(content))
+	if err != nil {
+		return "", nil, err
+	}
+	if res == nil || res.ExitCode != 0 {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_, _ = c.execer.Exec(cleanupCtx, c.serverID, []string{"rm", "-f", "--", path})
+		return "", nil, errors.New("build: remote env-file creation failed")
+	}
+	cleanup := func() {
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		_, _ = c.execer.Exec(cleanupCtx, c.serverID, []string{"rm", "-f", "--", path})
+	}
+	return path, cleanup, nil
 }
 
 func (c *sshCommander) runWithStdin(ctx context.Context, name string, args []string, stdin string) (string, string, int, error) {

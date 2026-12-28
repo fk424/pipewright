@@ -392,7 +392,14 @@ func (p *WorkerPool) execute(runID string) {
 		delete(p.svc.cancels, runID)
 		p.svc.mu.Unlock()
 	}()
-	defer runCleanup(runCtx)
+	defer func() {
+		if err := runCleanup(runCtx); err != nil {
+			// Keep the durable activity visible when cleanup still failed after
+			// bounded retries; configuration writes must not race leaked resources.
+			log.Printf("[run] run %s cleanup incomplete: %v", runID, err)
+			p.svc.updateRunActivity(runID, "cleanup_unknown", false)
+		}
+	}()
 
 	sink := &dbStepSink{svc: p.svc, runID: runID, masker: p.logMasker}
 	runnerEntered := false

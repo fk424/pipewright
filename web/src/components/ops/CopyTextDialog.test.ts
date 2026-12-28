@@ -43,11 +43,10 @@ describe('manual copy dialog', () => {
     expect(document.activeElement).toBe(buttons[1])
   })
 
-  it.each(['escape', 'close', 'backdrop'])('emits only close for %s', (mode) => {
+  it.each(['escape', 'close'])('emits only close for %s', (mode) => {
     const dialog = open()
     if (mode === 'escape') dialog.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
-    else if (mode === 'close') (dialog.querySelector('.copy-close') as HTMLButtonElement).click()
-    else (document.querySelector('.copy-overlay') as HTMLElement).click()
+    else (dialog.querySelector('.copy-close') as HTMLButtonElement).click()
     expect(wrapper!.emitted('close')).toHaveLength(1)
     expect(wrapper!.emitted('copied')).toBeUndefined()
   })

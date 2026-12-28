@@ -17,6 +17,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -25,12 +26,12 @@ import (
 	"path"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/huangchengsir/pipewright/internal/dagrun"
 	"github.com/huangchengsir/pipewright/internal/gitauth"
 	"github.com/huangchengsir/pipewright/internal/pipeline"
-	"github.com/huangchengsir/pipewright/internal/project"
 	"github.com/huangchengsir/pipewright/internal/run"
 	"github.com/huangchengsir/pipewright/internal/runretry"
 	"github.com/huangchengsir/pipewright/internal/target"
@@ -89,7 +90,6 @@ type remoteRunWorkspace struct {
 func (w *remoteRunWorkspace) finish(ctx context.Context) error {
 	w.mu.Lock()
 	cleanup := w.cleanup
-	w.cleanup = nil
 	path := w.path
 	w.mu.Unlock()
 	if cleanup == nil {
@@ -99,6 +99,11 @@ func (w *remoteRunWorkspace) finish(ctx context.Context) error {
 		log.Printf("[runner] remote workspace cleanup failed path=%s error=%v", path, err)
 		return err
 	}
+	w.mu.Lock()
+	// Clear the callback only after the remote side confirms deletion. A
+	// transient SSH/Runner failure must remain retryable by the run cleanup.
+	w.cleanup = nil
+	w.mu.Unlock()
 	log.Printf("[runner] remote workspace cleaned path=%s", path)
 	return nil
 }
@@ -199,6 +204,14 @@ func NewStageExecutorWithRunner(b *Builder, reportSink TestReportSink, lookup Ru
 			return local(ctx, r, stage, rep)
 		}
 		if ex, ok := runretry.ExecutionFrom(ctx); ok && runretry.IsRecovery(ex) {
+			for _, jb := range stage.Jobs {
+				if isPackageFilesJob(jb.Type) {
+					// A recovery attempt cannot silently fall back to the local
+					// executor: it has no access to the pinned Runner checkout.
+					_ = rep.Log(ctx, streamStderr, "部署文件生产节点暂不支持恢复重建；未在控制端读取源码")
+					return runretry.ErrUnavailable
+				}
+			}
 			log.Printf("[runner-trace] run=%s stage=%s entering execution branch executionType=%T isRecovery=%t", r.ID, stage.ID, ex, runretry.IsRecovery(ex))
 			serverID := ex.Snapshot().RunnerRefs["serverId"]
 			if serverID == "" {
@@ -286,7 +299,7 @@ func hasGitSourceJob(stage pipeline.Stage) bool {
 func remoteRunnerStage(stage pipeline.Stage) bool {
 	for _, jb := range stage.Jobs {
 		t := strings.TrimSpace(jb.Type)
-		if t == "git_source" || isScriptJob(t) || isRemoteScriptJob(t) ||
+		if t == "git_source" || isScriptJob(t) || isWriteFileJob(t) || isPackageFilesJob(t) ||
 			isBuildImageJob(t) || t == "push_image" ||
 			(t != "notify" && !isDeployJob(t) && t != pipeline.KubernetesJobType) {
 			return true
@@ -298,9 +311,14 @@ func remoteRunnerStage(stage pipeline.Stage) bool {
 // runStageRemote 在远程 runner 上执行本阶段的 source/script/build/push job。
 // deploy_ssh/deploy_frontend 仍交给 deploy.Service 使用各自配置的目标服务器。
 func (b *Builder) runStageRemote(ctx context.Context, r *run.Run, stage pipeline.Stage, rep dagrun.StageReporter, serverID string, tgt remoteExec, runWS *remoteRunWorkspace) error {
+	proj, settings, resolveErr := b.resolve(ctx, r)
+	if resolveErr != nil {
+		_ = rep.Log(ctx, streamStderr, "远程 Runner 脚本无法读取项目元数据: "+resolveErr.Error())
+	}
 	var sourceJob *pipeline.Job
 	scriptJobs := make([]pipeline.Job, 0, len(stage.Jobs))
-	remoteScriptJobs := make([]pipeline.Job, 0, len(stage.Jobs))
+	remoteHostJobs := make([]pipeline.Job, 0, len(stage.Jobs))
+	packageFilesJobs := make([]pipeline.Job, 0, len(stage.Jobs))
 	buildImageJobs := make([]pipeline.Job, 0, len(stage.Jobs))
 	pushImageJobs := make([]pipeline.Job, 0, len(stage.Jobs))
 	deployJobs := make([]pipeline.Job, 0, len(stage.Jobs))
@@ -310,10 +328,12 @@ func (b *Builder) runStageRemote(ctx context.Context, r *run.Run, stage pipeline
 		if strings.TrimSpace(jb.Type) == "git_source" {
 			copy := jb
 			sourceJob = &copy
+		} else if isPackageFilesJob(jb.Type) {
+			packageFilesJobs = append(packageFilesJobs, jb)
+		} else if isWriteFileJob(jb.Type) {
+			remoteHostJobs = append(remoteHostJobs, jb)
 		} else if isScriptJob(jb.Type) {
 			scriptJobs = append(scriptJobs, jb)
-		} else if isRemoteScriptJob(jb.Type) {
-			remoteScriptJobs = append(remoteScriptJobs, jb)
 		} else if isBuildImageJob(jb.Type) {
 			buildImageJobs = append(buildImageJobs, jb)
 		} else if strings.TrimSpace(jb.Type) == "push_image" {
@@ -326,7 +346,7 @@ func (b *Builder) runStageRemote(ctx context.Context, r *run.Run, stage pipeline
 			unknownJobs = append(unknownJobs, jb)
 		}
 	}
-	if sourceJob == nil && len(scriptJobs) == 0 && len(remoteScriptJobs) == 0 && len(buildImageJobs) == 0 && len(pushImageJobs) == 0 && len(deployJobs) == 0 && len(notifyJobs) == 0 {
+	if sourceJob == nil && len(scriptJobs) == 0 && len(remoteHostJobs) == 0 && len(packageFilesJobs) == 0 && len(buildImageJobs) == 0 && len(pushImageJobs) == 0 && len(deployJobs) == 0 && len(notifyJobs) == 0 {
 		for _, jb := range unknownJobs {
 			_ = rep.JobRunning(ctx, jb.ID)
 			_ = rep.JobReporter(jb.ID).Log(ctx, streamStderr, fmt.Sprintf("远程 Runner 不支持未知 job 类型 %q，已拒绝放行", jb.Type))
@@ -345,10 +365,7 @@ func (b *Builder) runStageRemote(ctx context.Context, r *run.Run, stage pipeline
 	// A project Runner owns build_image/push_image execution. deploy_ssh is
 	// deliberately not routed here: its configured target servers remain the
 	// deployment transport, even when the stage also has a build job.
-	var proj *project.Project
-	var settings *pipeline.Settings
 	if len(buildImageJobs) > 0 || len(pushImageJobs) > 0 || len(deployJobs) > 0 {
-		var resolveErr error
 		proj, settings, resolveErr = b.resolve(ctx, r)
 		if resolveErr != nil {
 			_ = rep.Log(ctx, streamStderr, "远程阶段加载项目构建配置失败: "+resolveErr.Error())
@@ -404,14 +421,14 @@ func (b *Builder) runStageRemote(ctx context.Context, r *run.Run, stage pipeline
 		if err := rep.JobRunning(ctx, jb.ID); err != nil {
 			return err
 		}
-		step, verr := scriptStepFromJob(jb)
+		step, verr := scriptStepFromJob(jb, settings)
 		if verr != nil {
 			_ = rep.JobDone(context.WithoutCancel(ctx), jb.ID, run.StepFailed)
 			_ = rep.Log(ctx, streamStderr, fmt.Sprintf("script job「%s」配置无效:%v", jb.Name, verr))
 			return ErrBuildFailed
 		}
-		step.Env = appendSourceEnv(ctx, r, append(runParamsAsEnv(r.Trigger.Params), step.Env...))
-		if err := b.runScriptOnDriver(ctx, driver, onLine, step, remoteWS); err != nil {
+		step.Env = scriptEnvironment(ctx, r, proj, settings, nil, step.Env)
+		if err := b.runScriptOnDriverWithOpts(ctx, driver, onLine, step, remoteWS); err != nil {
 			_ = rep.JobDone(context.WithoutCancel(ctx), jb.ID, run.StepFailed)
 			_ = rep.Log(ctx, streamStderr, fmt.Sprintf("remote script failed job=%s image=%s error=%v", jb.Name, step.Image, err))
 			logRemoteWorkspaceState(ctx, rep, serverID, tgt, remoteWS, r.ID, stage.ID, "after-script-failure")
@@ -423,18 +440,35 @@ func (b *Builder) runStageRemote(ctx context.Context, r *run.Run, stage pipeline
 		}
 		logRemoteWorkspaceState(ctx, rep, serverID, tgt, remoteWS, r.ID, stage.ID, "after-script")
 	}
-	for _, jb := range remoteScriptJobs {
+	for _, jb := range remoteHostJobs {
 		if canceled(ctx) {
 			return run.ErrCanceled
 		}
 		if err := rep.JobRunning(ctx, jb.ID); err != nil {
 			return err
 		}
-		if err := runRemoteScript(ctx, runTarget, serverID, jb, onLine); err != nil {
-			_ = rep.JobDone(context.WithoutCancel(ctx), jb.ID, run.StepFailed)
-			_ = rep.Log(ctx, streamStderr, fmt.Sprintf("remote host script failed job=%s error=%v", jb.Name, err))
-			markRemoteOmissions(stage, rep, true)
-			return err
+		var remoteEnv []string
+		if settings != nil {
+			vars := scriptEnvironment(ctx, r, proj, settings, nil, nodeEnvVars(jb.Config))
+			remoteEnv = b.buildEnv(ctx, vars)
+		}
+		if isWriteFileJob(jb.Type) {
+			if err := runWriteFile(ctx, runTarget, serverID, jb, remoteWS, remoteEnv, onLine); err != nil {
+				_ = rep.JobDone(context.WithoutCancel(ctx), jb.ID, run.StepFailed)
+				_ = rep.Log(ctx, streamStderr, fmt.Sprintf("remote write_file failed job=%s error=%v", jb.Name, err))
+				markRemoteOmissions(stage, rep, true)
+				if errors.Is(err, run.ErrCanceled) {
+					return run.ErrCanceled
+				}
+				return ErrBuildFailed
+			}
+		}
+		if generatedFiles := generatedDeploymentFilesForJob(jb); len(generatedFiles) > 0 {
+			if err := verifyRemoteGeneratedFiles(ctx, runTarget, serverID, remoteWS, generatedFiles); err != nil {
+				_ = rep.JobDone(context.WithoutCancel(ctx), jb.ID, run.StepFailed)
+				_ = rep.Log(ctx, streamStderr, "Generated deployment files are not present in the Runner workspace: "+err.Error())
+				return ErrBuildFailed
+			}
 		}
 		if err := rep.JobDone(ctx, jb.ID, run.StepSuccess); err != nil {
 			return err
@@ -495,6 +529,32 @@ func (b *Builder) runStageRemote(ctx context.Context, r *run.Run, stage pipeline
 		}
 	}
 
+	// package_files runs after every workspace producer (source, scripts, write_file
+	// and build_image), so its include rules observe the final workspace state.
+	for _, jb := range packageFilesJobs {
+		if canceled(ctx) {
+			return run.ErrCanceled
+		}
+		if err := rep.JobRunning(ctx, jb.ID); err != nil {
+			return err
+		}
+		// Checkpoint reporters bind the evidence recorder in JobRunning; obtain
+		// the job reporter afterwards so emitted artifacts are persisted to this
+		// package job's Outputs.Files.
+		jrep := rep.JobReporter(jb.ID)
+		outputName, _ := packageFilesOutputName(jb)
+		_ = jrep.Log(ctx, streamStdout, fmt.Sprintf("· %s(package_files) 开始执行：生成 %s", jb.Name, outputName))
+		if err := b.packageRemoteFiles(ctx, jb, stage, jrep, runTarget, serverID, remoteWS); err != nil {
+			_ = rep.JobDone(context.WithoutCancel(ctx), jb.ID, run.StepFailed)
+			_ = jrep.Log(ctx, streamStderr, "package_files 打包失败: "+err.Error())
+			return ErrBuildFailed
+		}
+		_ = jrep.Log(ctx, streamStdout, fmt.Sprintf("✓ package_files 已登记 %s 产物", outputName))
+		if err := rep.JobDone(ctx, jb.ID, run.StepSuccess); err != nil {
+			return err
+		}
+	}
+
 	// Deployment is intentionally executed through deploy.Service on its
 	// configured SSH targets, not through the build Runner.
 	for _, jb := range deployJobs {
@@ -503,7 +563,7 @@ func (b *Builder) runStageRemote(ctx context.Context, r *run.Run, stage pipeline
 		}
 		_ = rep.JobRunning(ctx, jb.ID)
 		jrep := rep.JobReporter(jb.ID)
-		if err := b.runDeployJobWithEnvironment(ctx, jrep, jb, r.ID, r.Trigger.Params, settings, r.Trigger.ResolvedEnvironment, stage); err != nil {
+		if err := b.runDeployJobWithEnvironment(ctx, jrep, jb, r, proj, settings, nil, stage); err != nil {
 			_ = rep.JobDone(ctx, jb.ID, run.StepFailed)
 			return err
 		}
@@ -528,52 +588,233 @@ func (b *Builder) runStageRemote(ctx context.Context, r *run.Run, stage pipeline
 	return nil
 }
 
-func runRemoteScript(ctx context.Context, tgt remoteExec, serverID string, job pipeline.Job, onLine func(string, string)) error {
-	command := strings.TrimSpace(cfgString(job.Config, "command"))
-	if command == "" {
-		command = strings.TrimSpace(cfgString(job.Config, "commands"))
-	}
-	if command == "" {
-		return fmt.Errorf("remote_script job %q requires command or commands", job.Name)
-	}
-	if onLine != nil {
-		onLine(streamStdout, fmt.Sprintf("remote host command start command=%s", command))
-	}
-	streamer, ok := tgt.(target.ExitStreamingExecer)
+func configuredGeneratedDeploymentFiles(config map[string]any) []string {
+	raw, ok := config["generatedDeploymentFiles"]
 	if !ok {
-		return fmt.Errorf("remote runner does not support exit-aware streaming")
+		return nil
 	}
-	rc, err := streamer.ExecStreamWithExit(ctx, serverID, []string{"sh", "-c", command})
-	if err != nil {
-		return err
-	}
-	defer rc.Close()
-	scanner := bufio.NewScanner(rc)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
-	for scanner.Scan() {
-		if onLine != nil {
-			onLine(streamStdout, scanner.Text())
+	var files []string
+	switch v := raw.(type) {
+	case string:
+		_ = json.Unmarshal([]byte(v), &files)
+	case []string:
+		files = append(files, v...)
+	case []any:
+		for _, item := range v {
+			if name, ok := item.(string); ok {
+				files = append(files, name)
+			}
 		}
 	}
-	if err := scanner.Err(); err != nil {
-		return err
+	return files
+}
+
+func generatedDeploymentFilesForJob(job pipeline.Job) []string {
+	files := configuredGeneratedDeploymentFiles(job.Config)
+	if isWriteFileJob(job.Type) {
+		if spec, err := writeFileFromJob(job); err == nil {
+			found := false
+			for _, file := range files {
+				if file == spec.FilePath {
+					found = true
+					break
+				}
+			}
+			if !found {
+				files = append(files, spec.FilePath)
+			}
+		}
 	}
-	code, err := rc.Wait()
-	if onLine != nil {
-		onLine(streamStderr, fmt.Sprintf("remote host command result exit=%d error=%v", code, err))
-	}
-	if err != nil {
-		return err
-	}
-	if code != 0 {
-		return fmt.Errorf("remote host command exited with code %d", code)
+	return files
+}
+
+func verifyRemoteGeneratedFiles(ctx context.Context, tgt remoteExec, serverID, workspace string, files []string) error {
+	for _, file := range files {
+		result, err := tgt.Exec(ctx, serverID, []string{"sh", "-c", "printf 'pwd=%s\\n' \"$1\"; if [ -f \"$1/$2\" ]; then printf 'file=present size='; wc -c < \"$1/$2\"; else printf 'file=missing\\n'; fi", "pipewright-generated-file-check", workspace, file})
+		if err != nil {
+			return fmt.Errorf("%q check failed: %w", file, err)
+		}
+		if result == nil || result.ExitCode != 0 || !strings.Contains(result.Stdout, "file=present size=") {
+			if result == nil {
+				return fmt.Errorf("%q check returned no result", file)
+			}
+			return fmt.Errorf("%q not found (exit=%d, stdout=%q, stderr=%q)", file, result.ExitCode, strings.TrimSpace(result.Stdout), strings.TrimSpace(result.Stderr))
+		}
 	}
 	return nil
 }
 
+// containerScriptTraceWrapper is the container-side counterpart of the remote
+// host wrapper. It keeps `set -e` semantics so the first failing command stops
+// the script and exits non-zero.
+func containerScriptTraceWrapper(commands []string) string {
+	return tracedShellScript(strings.Join(commands, "\n"), true)
+}
+
+// tracedShellScript builds a POSIX sh wrapper that prints each command before
+// executing it. Safe single-line scripts emit `+ <line>` with variables still
+// unexpanded, then eval the line in the same shell so state such as cd/export
+// persists and output stays interleaved with its command. Scripts that cannot
+// safely be evaluated line by line (multi-line blocks, heredocs, continuations)
+// fall back to the shell's built-in `set -x` tracing. Only POSIX sh is used so
+// Alpine/BusyBox runners and containers work.
+func tracedShellScript(command string, errexit bool) string {
+	normalized := strings.ReplaceAll(command, "\r\n", "\n")
+	if !remoteScriptLineTraceSafe(normalized) {
+		var b strings.Builder
+		if errexit {
+			b.WriteString("set -e\n")
+		}
+		b.WriteString("set -x\n")
+		b.WriteString(normalized)
+		if !strings.HasSuffix(normalized, "\n") {
+			b.WriteByte('\n')
+		}
+		return b.String()
+	}
+	const baseDelimiter = "__PIPEWRIGHT_TRACE_EOF__"
+	delimiter := baseDelimiter
+	for strings.Contains(normalized, delimiter) {
+		delimiter += "_"
+	}
+	lines := strings.Split(normalized, "\n")
+	var b strings.Builder
+	if errexit {
+		b.WriteString("set -e\n")
+	}
+	b.WriteString("__pw_trace_status=0\n")
+	b.WriteString("while IFS= read -r __pw_trace_cmd; do\n")
+	b.WriteString("  case \"$__pw_trace_cmd\" in ''|'#'*) continue ;; esac\n")
+	b.WriteString("  printf '+ %s\\n' \"$__pw_trace_cmd\"\n")
+	b.WriteString("  eval \"$__pw_trace_cmd\"\n")
+	b.WriteString("  __pw_trace_status=$?\n")
+	b.WriteString("done <<'" + delimiter + "'\n")
+	for _, line := range lines {
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	b.WriteString(delimiter + "\n")
+	b.WriteString("exit $__pw_trace_status\n")
+	return b.String()
+}
+
+func remoteScriptLineTraceSafe(command string) bool {
+	lines := strings.Split(strings.ReplaceAll(command, "\r\n", "\n"), "\n")
+	for _, raw := range lines {
+		line := strings.TrimSpace(raw)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		if strings.Contains(line, "<<") {
+			return false
+		}
+		for _, suffix := range []string{"\\", "&&", "||", "|", "{", "then", "do"} {
+			if strings.HasSuffix(line, suffix) {
+				// "echo then" is a literal argument, not a shell keyword; only
+				// treat trailing keywords as structural when they are a token.
+				if suffix != "then" && suffix != "do" {
+					return false
+				}
+				fields := strings.Fields(line)
+				if len(fields) > 0 && fields[len(fields)-1] == suffix {
+					return false
+				}
+			}
+		}
+		if !shellLineBalanced(line) {
+			return false
+		}
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		switch fields[0] {
+		case "then", "do", "else", "elif", "fi", "done", "esac", "}", ")", ";;":
+			return false
+		case "if":
+			if !containsShellToken(fields[1:], "fi") {
+				return false
+			}
+		case "for", "while", "until":
+			if !containsShellToken(fields[1:], "done") {
+				return false
+			}
+		case "case":
+			if !containsShellToken(fields[1:], "esac") {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func containsShellToken(fields []string, token string) bool {
+	for _, f := range fields {
+		f = strings.Trim(f, ";&|()")
+		if f == token {
+			return true
+		}
+	}
+	return false
+}
+
+func shellLineBalanced(line string) bool {
+	var single, double, escaped bool
+	depth := 0
+	for _, r := range line {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if r == '\\' && !single {
+			escaped = true
+			continue
+		}
+		if r == '\'' && !double {
+			single = !single
+			continue
+		}
+		if r == '"' && !single {
+			double = !double
+			continue
+		}
+		if single || double {
+			continue
+		}
+		switch r {
+		case '(':
+			depth++
+		case ')':
+			// A `)` without a matching `(` on the same line is a case-pattern
+			// terminator (for example `case "$x" in PREFIX*) ...`), not an
+			// unclosed subshell.
+			if depth > 0 {
+				depth--
+			}
+		}
+	}
+	return !single && !double && !escaped && depth == 0
+}
+
+// remoteWorkspaceDiagnosticsEnabled reports whether verbose remote workspace
+// diagnostics are enabled. They run extra SSH commands and are intentionally
+// opt-in so normal run logs stay concise.
+func remoteWorkspaceDiagnosticsEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv("PIPEWRIGHT_DEBUG"))) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
 // logRemoteWorkspaceState is intentionally read-only diagnostics. It confirms
 // that checkout and the following Docker container see the same remote path.
+// It is a no-op unless PIPEWRIGHT_DEBUG is enabled.
 func logRemoteWorkspaceState(ctx context.Context, rep dagrun.StageReporter, serverID string, tgt remoteExec, workspace, runID, stageID, phase string) {
+	if !remoteWorkspaceDiagnosticsEnabled() {
+		return
+	}
 	cmd := []string{"sh", "-c", `set +e
 printf 'PIPEWRIGHT_DIAG_USER=%s\n' "$(id -un 2>/dev/null || true)"
 printf 'PIPEWRIGHT_DIAG_HOME=%s\n' "${HOME:-}"
@@ -818,11 +1059,8 @@ func (b *Builder) runScriptOnDriver(ctx context.Context, driver Driver, onLine f
 	if sub := strings.TrimSpace(step.WorkDir); sub != "" {
 		workdir = joinContainerPath(scriptWorkspaceMount, sub)
 	}
-	script := "set -e\n" + strings.Join(step.Commands, "\n")
+	script := containerScriptTraceWrapper(step.Commands)
 	cmd := []string{"sh", "-c", script}
-	if onLine != nil {
-		onLine(streamStdout, fmt.Sprintf("remote toolchain start image=%s workdir=%s workspace=%s command=%s", step.Image, workdir, remoteWS, strings.Join(step.Commands, " && ")))
-	}
 
 	// 资源规格透传给远程 docker run(--cpus/--memory);远程 docker 不支持时由其自身报错(诚实边界)。
 	// 远程模式本期不套 timeout/retry(留后续增量)。
@@ -830,16 +1068,18 @@ func (b *Builder) runScriptOnDriver(ctx context.Context, driver Driver, onLine f
 	if err != nil {
 		return err
 	}
-	code, err := driver.RunToolchain(ctx, step.Image, remoteWS, workdir, env, cmd, step.Resource, opts, onLine)
-	if onLine != nil {
-		errText := "<nil>"
-		if err != nil {
-			errText = err.Error()
-		}
-		onLine(streamStderr, fmt.Sprintf("remote toolchain result exit=%d error=%s", code, errText))
-	}
+	// 所有脚本都在容器内执行:镜像由调用方解析(显式镜像 → 项目默认镜像 → 平台默认镜像)。
+	image := pipeline.EffectiveScriptImage(step.Image, nil)
+	code, err := driver.RunToolchain(ctx, image, remoteWS, workdir, env, cmd, step.Resource, opts, onLine)
 	if err != nil {
-		if errors.Is(ctx.Err(), context.Canceled) {
+		canceled := errors.Is(ctx.Err(), context.Canceled)
+		if errors.Is(err, errToolchainCleanup) {
+			if canceled {
+				return errors.Join(run.ErrCanceled, errToolchainCleanup)
+			}
+			return errors.Join(ErrBuildFailed, errToolchainCleanup)
+		}
+		if canceled {
 			return run.ErrCanceled
 		}
 		return ErrBuildFailed
@@ -848,6 +1088,35 @@ func (b *Builder) runScriptOnDriver(ctx context.Context, driver Driver, onLine f
 		return ErrBuildFailed
 	}
 	return nil
+}
+
+func (b *Builder) runScriptOnDriverWithOpts(ctx context.Context, driver Driver, onLine func(stream, line string), step pipeline.PipelineStep, remoteWS string) error {
+	attempts := step.Retries + 1
+	var lastErr error
+	for attempt := 1; attempt <= attempts; attempt++ {
+		if ctx.Err() != nil {
+			return run.ErrCanceled
+		}
+		attemptCtx := ctx
+		cancel := func() {}
+		if step.TimeoutSeconds > 0 {
+			attemptCtx, cancel = context.WithTimeout(ctx, time.Duration(step.TimeoutSeconds)*time.Second)
+		}
+		err := b.runScriptOnDriver(attemptCtx, driver, onLine, step, remoteWS)
+		timedOut := step.TimeoutSeconds > 0 && errors.Is(attemptCtx.Err(), context.DeadlineExceeded)
+		cancel()
+		if ctx.Err() != nil {
+			return run.ErrCanceled
+		}
+		if err == nil {
+			return nil
+		}
+		if timedOut && onLine != nil {
+			onLine(streamStderr, fmt.Sprintf("步骤「%s」执行超时(>%ds),已终止本次尝试", step.Name, step.TimeoutSeconds))
+		}
+		lastErr = err
+	}
+	return lastErr
 }
 
 // uploadWorkspace 把本地工作区打成 tar.gz(流式)经 target.Upload 传到远程 remoteTar。

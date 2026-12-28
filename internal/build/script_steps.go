@@ -43,6 +43,7 @@ func scriptSteps(settings *pipeline.Settings) []pipeline.PipelineStep {
 	out := make([]pipeline.PipelineStep, 0, len(settings.Steps))
 	for _, st := range settings.Steps {
 		if st.Type == pipeline.StepTypeScript {
+			st.Image = pipeline.EffectiveScriptImage(st.Image, settings)
 			out = append(out, st)
 		}
 	}
@@ -71,7 +72,8 @@ func (b *Builder) runScriptStep(ctx context.Context, sink run.StepSink, ordinal 
 
 	// 多行命令合成单脚本(set -e:任一行失败即整步失败;失败语义清晰)。脚本经容器内 sh -c 执行,
 	// 宿主侧仍是 array(driver 不拼 host shell);用户命令永不被宿主 shell 解释(注入防护)。
-	script := "set -e\n" + strings.Join(step.Commands, "\n")
+	// 容器内同样逐行打印 `+ <原始命令>` 并交错输出实际结果。
+	script := containerScriptTraceWrapper(step.Commands)
 	cmd := []string{"sh", "-c", script}
 	if b.buildCache != nil && len(cache) > 0 {
 		cmd = mavenCacheCommand(cmd, scriptWorkspaceMount, cache[0])
@@ -81,7 +83,9 @@ func (b *Builder) runScriptStep(ctx context.Context, sink run.StepSink, ordinal 
 	if err != nil {
 		return err
 	}
-	code, err := b.driver.RunToolchain(ctx, step.Image, workspace, workdir, env, cmd, step.Resource, opts, onLine)
+	// 所有脚本都在容器内执行:镜像由调用方解析(显式镜像 → 项目默认镜像 → 平台默认镜像)。
+	image := pipeline.EffectiveScriptImage(step.Image, nil)
+	code, err := b.driver.RunToolchain(ctx, image, workspace, workdir, env, cmd, step.Resource, opts, onLine)
 	if err != nil && code < 0 {
 		// 容器无法启动(镜像拉取失败/CLI 不可用等);ctx 取消时 code<0 但 ctx.Err 命中,由调用方归一。
 		if errors.Is(ctx.Err(), context.Canceled) {

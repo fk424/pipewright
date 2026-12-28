@@ -19,6 +19,7 @@ const job: PipelineJob = {
 const build: BuildConfig = {
   model: 'dockerfile',
   dockerfilePath: 'Dockerfile',
+  defaultImage: 'alpine:3.20',
   toolchain: { language: '', version: '' },
   artifactType: 'image',
   vars: [

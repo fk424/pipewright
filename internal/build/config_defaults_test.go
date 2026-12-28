@@ -174,7 +174,8 @@ func TestEffectiveScriptVariablesAtDriverBoundary(t *testing.T) {
 				b.vault = defaultsSecrets()
 				producer := scriptJob("produce", "producer", "true")
 				consumer := scriptJobWithConfig("consume", "consumer", "true", map[string]any{
-					"__matrixEnv": map[string]string{"NODE_ORDER": "node", "PIPEWRIGHT_ENV": "wrong-node-path"},
+					"__matrixEnv": map[string]string{"MATRIX_GO": "1.24"},
+					"env":         `{"NODE_ORDER":"node","PIPEWRIGHT_ENV":"wrong-node-path"}`,
 				})
 				r := &run.Run{ProjectID: "p1", Trigger: run.Trigger{ResolvedEnvironment: envName, Params: map[string]string{
 					"PARAM": "param", "UPSTREAM": "param", "BUILD_ORDER": "param", "ENV_ORDER": "param",
@@ -185,16 +186,40 @@ func TestEffectiveScriptVariablesAtDriverBoundary(t *testing.T) {
 				call := drv.calls[1]
 				got := envMap(t, call.env)
 				want := map[string]string{
-					"GLOBAL": "global", "PARAM": "param", "UPSTREAM": "upstream", "BUILD_ORDER": "build", "ENV_ORDER": "build",
+					"GLOBAL": "global", "UPSTREAM": "upstream", "BUILD_ORDER": "build", "ENV_ORDER": "build",
 					"NODE_ORDER": "node", "PLAIN_WINS": "old-secret-value", "SECRET_WINS": "old-plain",
+					"PARAM":                           "param",
+					"MATRIX_GO":                       "1.24",
 					"PIPEWRIGHT_ENV":                  pipewrightEnvVar().Value,
 					"PIPEWRIGHT_SELECTED_ENVIRONMENT": "", "PIPEWRIGHT_RESOLVED_ENVIRONMENT": envName,
+					// Legacy source-qualified aliases stay available alongside plain names.
+					"PW_PARAM_PARAM":                    "param",
+					"PW_PARAM_UPSTREAM":                 "param",
+					"PW_PARAM_BUILD_ORDER":              "param",
+					"PW_PARAM_ENV_ORDER":                "param",
+					"PW_PROJ_VAR_GLOBAL":                "global",
+					"PW_PROJ_VAR_SECRET_WINS":           "old-plain",
+					"PW_PROJ_VAR_PLAIN_WINS":            "[REDACTED]",
+					"PW_PROJ_VAR_SECRET_PLAIN_WINS":     "true",
+					"PW_PROJ_VAR_BUILD_ORDER":           "build",
+					"PW_PROJ_VAR_ENV_ORDER":             "build",
+					"PW_PROJ_VAR_PIPEWRIGHT_ENV":        "[REDACTED]",
+					"PW_PROJ_VAR_SECRET_PIPEWRIGHT_ENV": "true",
 				}
 				if envName == "prod" {
 					want["ENV"], want["ENV_ORDER"], want["PLAIN_WINS"], want["SECRET_WINS"] = "selected", "environment", "last-plain", "new-secret-value"
+					want["PW_ENV_VAR_ENV"] = "selected"
+					want["PW_ENV_VAR_ENV_ORDER"] = "environment"
+					want["PW_ENV_VAR_PLAIN_WINS"] = "last-plain"
+					want["PW_ENV_VAR_SECRET_WINS"] = "[REDACTED]"
+					want["PW_ENV_VAR_SECRET_SECRET_WINS"] = "true"
+					want["PW_ENV_VAR_NODE_ORDER"] = "[REDACTED]"
+					want["PW_ENV_VAR_SECRET_NODE_ORDER"] = "true"
 				}
-				if !reflect.DeepEqual(got, want) {
-					t.Fatalf("script vars = %v, want %v", got, want)
+				for key, value := range want {
+					if got[key] != value {
+						t.Fatalf("%s = %q, want %q (script vars = %v)", key, got[key], value, got)
+					}
 				}
 				if got["PIPEWRIGHT_ENV"] != pipewrightEnvVar().Value {
 					t.Fatalf("system env was overridden: %v", got)
@@ -278,6 +303,12 @@ func TestLegacyBuilderUsesSelectedVariables(t *testing.T) {
 			script := envMap(t, drv.calls[1].env)
 			if build["GLOBAL"] != "global" || script["GLOBAL"] != "global" || script["PARAM"] != "param" || script["SECRET_WINS"] != "node-plain" || script["PLAIN_WINS"] != "new-secret-value" {
 				t.Fatalf("legacy precedence: build=%v script=%v", build, script)
+			}
+			if script["PW_PARAM_GLOBAL"] != "param" || script["PW_PARAM_PARAM"] != "param" || script["PW_PROJ_VAR_GLOBAL"] != "global" || script["PW_PROJ_VAR_SECRET_WINS"] != "old-plain" || script["PW_PROJ_VAR_PLAIN_WINS"] != "[REDACTED]" || script["PW_PROJ_VAR_SECRET_PLAIN_WINS"] != "true" {
+				t.Fatalf("legacy prefixed variables missing: %v", script)
+			}
+			if envName == "prod" && (script["PW_ENV_VAR_ENV"] != "selected" || script["PW_ENV_VAR_SECRET_WINS"] != "[REDACTED]" || script["PW_ENV_VAR_SECRET_SECRET_WINS"] != "true") {
+				t.Fatalf("legacy environment aliases missing: %v", script)
 			}
 			for _, vars := range []map[string]string{build, script} {
 				if _, ok := vars["WRONG_ENV"]; ok || (vars["ENV"] == "selected") != (envName == "prod") {

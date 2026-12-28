@@ -372,6 +372,44 @@ func TestActualExecutorAndRemotePrerequisites(t *testing.T) {
 	}
 }
 
+func TestWriteFileReadinessRequiresRemoteRunnerAndValidConfig(t *testing.T) {
+	valid := pipeline.Job{ID: "job", Name: "job", Type: "write_file", Config: map[string]any{"filePath": ".env", "commands": "echo A=1"}}
+	invalid := pipeline.Job{ID: "job", Name: "job", Type: "write_file", Config: map[string]any{"filePath": ".env", "commands": "echo A=1 > .env"}}
+	for _, tc := range []struct {
+		name       string
+		job        pipeline.Job
+		remote     bool
+		state      string
+		code       string
+		scope      string
+		forbidCode string
+	}{
+		{name: "local_unavailable", job: valid, state: "needs_configuration", code: "task_execution_unavailable", scope: pipeline.ScopeCanvas},
+		{name: "remote_valid", job: valid, remote: true, state: "unconfirmed", forbidCode: "write_file_incomplete"},
+		{name: "remote_invalid", job: invalid, remote: true, state: "needs_configuration", code: "write_file_incomplete", scope: pipeline.ScopeCanvas},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, _ := fixture(t)
+			project(t, db, "p", stamp)
+			config(t, db, "p", spec(tc.job), true)
+			if tc.remote {
+				exec(t, db, `INSERT INTO project_runners (project_id,runner_server_id,created_at,updated_at) VALUES ('p','remote',?,?)`, stamp, stamp)
+				exec(t, db, `INSERT INTO servers (id,name,host,user,credential_id,created_at,updated_at) VALUES ('remote','remote','SECRET_HOST','SECRET_USER','cred',?,?)`, stamp, stamp)
+			}
+			out := New(db, Capabilities{Runtime: RuntimeAvailable, VaultConfigured: true}).Status(context.Background(), "p")
+			if out.Pipeline.State != tc.state {
+				t.Fatalf("state = %q, want %q: %+v", out.Pipeline.State, tc.state, out)
+			}
+			if tc.code != "" && !hasIssue(out, tc.code, tc.scope) {
+				t.Fatalf("missing issue %s/%s: %+v", tc.code, tc.scope, out)
+			}
+			if tc.forbidCode != "" && hasIssue(out, tc.forbidCode, pipeline.ScopeCanvas) {
+				t.Fatalf("unexpected issue %s: %+v", tc.forbidCode, out)
+			}
+		})
+	}
+}
+
 func TestOnlyApplicableImageEnvironment(t *testing.T) {
 	for _, tc := range []struct{ name, branch, registryURL, credential, state, code, scope string }{
 		{"unused_mapping", "other", "", "", "ready", "", ""},

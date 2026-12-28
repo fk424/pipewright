@@ -19,6 +19,7 @@ import (
 	"github.com/huangchengsir/pipewright/internal/dagrun"
 	"github.com/huangchengsir/pipewright/internal/mask"
 	"github.com/huangchengsir/pipewright/internal/pipeline"
+	"github.com/huangchengsir/pipewright/internal/project"
 	"github.com/huangchengsir/pipewright/internal/run"
 	"github.com/huangchengsir/pipewright/internal/runretry"
 )
@@ -295,7 +296,15 @@ func (b *Builder) runRecoveryStage(ctx context.Context, r *run.Run, stage pipeli
 		}
 		_ = rep.JobRunning(ctx, id)
 		failPreparation := func(e error) error {
-			_ = rep.JobReporter(id).Log(context.WithoutCancel(ctx), streamStderr, "节点输入校验失败，尚未派发部署: "+e.Error())
+			message := "节点输入校验失败，尚未派发部署: " + e.Error()
+			if isDeployJob(jb.Type) && strings.TrimSpace(cfgString(jb.Config, "artifactSource")) != "" {
+				artifactType := strings.TrimSpace(cfgString(jb.Config, "artifactType"))
+				if artifactType == "" {
+					artifactType = "文件"
+				}
+				message = fmt.Sprintf("部署前置产物校验失败：未找到可用的%s产物，或 artifactSource 指向的上游节点未生成该产物；尚未派发部署（%s）", artifactType, e)
+			}
+			_ = rep.JobReporter(id).Log(context.WithoutCancel(ctx), streamStderr, message)
 			_ = checkpointWarning(context.WithoutCancel(ctx), rep, ex.Finish(context.WithoutCancel(ctx), n, runretry.Outcome{Status: run.StepFailed, ExecutionMode: "real", ExternalOutcome: "none", ReasonCode: "input_unavailable", DeploymentNotDispatched: isDeployJob(jb.Type)}))
 			_ = rep.JobDone(context.WithoutCancel(ctx), id, run.StepFailed)
 			return e
@@ -361,10 +370,13 @@ func (b *Builder) runRecoveryStage(ctx context.Context, r *run.Run, stage pipeli
 				var e error
 				outputs, e = copyBuilder.runScriptJobIsolated(nodeCtx, sink, recorder, r, jb, stage, proj, settings, serviceNetwork, upstream, reports)
 				return e
+			case isWriteFileJob(jb.Type):
+				_ = recorder.Log(ctx, streamStderr, writeFileLocalUnavailableMessage)
+				return runretry.ErrUnavailable
 			case isBuildImageJob(jb.Type):
 				return copyBuilder.runBuildImageJobIsolated(nodeCtx, sink, recorder, r, jb, stage, proj, settings, hasDownstreamPush)
 			case isDeployJob(jb.Type):
-				e := copyBuilder.runDeployJobWithEnvironment(nodeCtx, recorder, jb, r.ID, r.Trigger.Params, settings, r.Trigger.ResolvedEnvironment, stage)
+				e := copyBuilder.runDeployJobWithEnvironment(nodeCtx, recorder, jb, r, proj, settings, upstream, stage)
 				if e == nil {
 					external = "verified"
 				}
@@ -467,7 +479,7 @@ func (b *Builder) runRecoveryStage(ctx context.Context, r *run.Run, stage pipeli
 	if e = finishControl(ctx, ex, jobsDone, s, "none", rep); e != nil {
 		return e
 	}
-	b.runRecoveryPost(context.WithoutCancel(ctx), r, stage, shared, failed, rep, ex)
+	b.runRecoveryPost(context.WithoutCancel(ctx), r, proj, settings, stage, shared, failed, rep, ex)
 	if failed {
 		return ErrBuildFailed
 	}
@@ -640,7 +652,7 @@ func (b *Builder) stopRecoveryServices(ctx context.Context, stage pipeline.Stage
 	}
 	return errors.Join(errs...)
 }
-func (b *Builder) runRecoveryPost(ctx context.Context, r *run.Run, stage pipeline.Stage, ws string, failed bool, rep dagrun.StageReporter, ex runretry.Execution) {
+func (b *Builder) runRecoveryPost(ctx context.Context, r *run.Run, proj *project.Project, settings *pipeline.Settings, stage pipeline.Stage, ws string, failed bool, rep dagrun.StageReporter, ex runretry.Execution) {
 	ctx, cancel := context.WithTimeout(ctx, postTotalTimeout)
 	defer cancel()
 	for i, ps := range stage.Post {
@@ -675,7 +687,7 @@ func (b *Builder) runRecoveryPost(ctx context.Context, r *run.Run, stage pipelin
 					_ = finishControl(ctx, ex, n, run.StepFailed, "none", rep)
 					continue
 				}
-				step := pipeline.PipelineStep{Type: pipeline.StepTypeScript, Image: ps.Image, Commands: ps.Commands, WorkDir: ps.WorkDir, Env: appendSourceEnv(postCtx, r, runParamsAsEnv(r.Trigger.Params))}
+				step := pipeline.PipelineStep{Type: pipeline.StepTypeScript, Image: pipeline.EffectiveScriptImage(ps.Image, settings), Commands: ps.Commands, WorkDir: ps.WorkDir, Env: scriptEnvironment(postCtx, r, proj, settings, nil, nil)}
 				if err := b.scriptEvidenceBuilder(&reporterSink{rep: rep}).runScriptStep(postCtx, &reporterSink{rep: rep}, 0, step, ws); err != nil {
 					status = run.StepFailed
 					_ = rep.Log(ctx, streamStderr, "阶段后置步骤未成功；保留业务阶段结果")

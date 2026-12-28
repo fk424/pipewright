@@ -374,7 +374,15 @@ const saveState = computed<PipelineSaveState>(() => {
 function mapSaveError(err: HttpError): string {
   const code = err.apiError?.code
   switch (code) {
-    case 'active_runs':          return t('projectPipeline.errActiveRuns')
+    case 'active_runs': {
+      const blockers = err.apiError?.blockers ?? []
+      if (!blockers.length) return t('projectPipeline.errActiveRuns')
+      const detail = blockers.map((b) => {
+        const subject = b.runId ? `run=${b.runId}` : `activity=${b.activityId}`
+        return `${subject}, ${b.kind}/${b.phase}`
+      }).join('; ')
+      return `${t('projectPipeline.errActiveRuns')} [${detail}]`
+    }
     case 'invalid_stage':        return t('projectPipeline.errInvalidStage')
     case 'invalid_job':          return t('projectPipeline.errInvalidJob')
     case 'duplicate_id':         return t('projectPipeline.errDuplicateId')
@@ -395,6 +403,7 @@ function buildSettingsPayload(): SaveSettingsInput | null {
     build: {
       model: b.model,
       dockerfilePath: b.dockerfilePath,
+      defaultImage: b.defaultImage,
       toolchain: b.toolchain,
       artifactType: b.artifactType,
       vars: b.vars.map((v) => ({
@@ -457,7 +466,7 @@ async function saveStagesDraft(context?: PipelineSaveContext): Promise<boolean> 
   const id = projectId.value
   const snapshot = JSON.stringify(editStages.value)
   const revision = context?.baseRevision ?? configRevisionOf(pipeline.value)
-  const payload = { stages: JSON.parse(snapshot) as PipelineStage[] }
+  const payload = { stages: normalizeWriteFileConfigs(JSON.parse(snapshot) as PipelineStage[]) }
   const dto = await scope.run(()=>savePipeline(id,payload,revision,scope.requestOptions))
   if (!scope.active() || id !== projectId.value) return false
   revisionCoordinator.commit(id, revision, dto)
@@ -470,6 +479,21 @@ async function saveStagesDraft(context?: PipelineSaveContext): Promise<boolean> 
     persistedStages.value = JSON.stringify(dto.stages)
   }
   return true
+}
+
+/** Normalize write_file only when the whole pipeline is actually persisted. */
+function normalizeWriteFileConfigs(stages: PipelineStage[]): PipelineStage[] {
+  return stages.map((stage) => ({
+    ...stage,
+    jobs: stage.jobs.map((job) => {
+      if (job.type !== 'write_file') return job
+      const config = { ...(job.config ?? {}) }
+      config.contentSource = config.contentSource === 'file' ? 'file' : 'text'
+      if (config.contentSource === 'file') delete config.content
+      else delete config.contentFile
+      return { ...job, config }
+    }),
+  }))
 }
 
 async function saveSettingsDraft(context?: PipelineSaveContext): Promise<boolean> {

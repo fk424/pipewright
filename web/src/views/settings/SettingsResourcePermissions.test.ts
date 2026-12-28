@@ -1024,11 +1024,11 @@ describe("vault actual save and delete confirmation buttons", () => {
     expect(wrapper.text()).not.toContain(cred.name);
   });
 
-  it.each(["footer", "header", "scrim"] as const)("cancels the displayed delete through %s without using its retained confirmation", async (where) => {
+  it.each(["footer", "header"] as const)("cancels the displayed delete through %s without using its retained confirmation", async (where) => {
     const wrapper = await scopedRow("delete");
     const dialog = wrapper.get(".modal-scrim[role=dialog]");
     const confirm = dialog.get<HTMLButtonElement>(".modal-footer--standalone .btn-danger").element;
-    const cancel = where === "scrim" ? dialog.element : dialog.get(where === "header" ? ".modal-close" : ".modal-footer--standalone .btn-secondary").element;
+    const cancel = dialog.get(where === "header" ? ".modal-close" : ".modal-footer--standalone .btn-secondary").element;
     (cancel as HTMLElement).click();
     confirm.click();
     await settle();
@@ -1331,20 +1331,18 @@ describe("vault remaining rendered controls", () => {
     expect(w!.find(".empty-state .btn-primary").exists()).toBe(false);
     expect(w!.find(".modal-scrim").exists()).toBe(false); expect(m.create).not.toHaveBeenCalled();
   });
-  it.each(["header","scrim","escape"])("closes the vault editor via its actual %s control and clears plaintext",async variant=>{
+  it.each(["header","escape"])("closes the vault editor via its actual %s control and clears plaintext",async variant=>{
     await render(SettingsVault); await w!.get('button[aria-label="编辑凭据 Allowed credential"]').trigger("click"); await settle();
     const editor=w!.get(".modal-scrim"); await editor.get('input[type="password"]').setValue("DISCARD_SECRET_CANARY");
     if(variant==="header") await editor.get(".modal-close").trigger("click");
-    else if(variant==="scrim"){await editor.get(".modal-head").trigger("click");expect(w!.find(".modal-scrim").exists()).toBe(true);await editor.trigger("click");}
     else await editor.trigger("keydown",{key:"Escape"});
     await settle();expect(w!.find(".modal-scrim").exists()).toBe(false); expect(state(VaultContent).form.secret).toBe("");
     expect(state(VaultContent).editRevealed).toBeNull(); expect(m.update).not.toHaveBeenCalled();
   });
-  it.each(["footer","scrim","escape"])("cancels vault reconnect via its actual %s control without authorization requests",async variant=>{
+  it.each(["footer","escape"])("cancels vault reconnect via its actual %s control without authorization requests",async variant=>{
     await render(SettingsVault); await w!.get(".cred-row:not(.cred-row--head) .oauth-reconnect").trigger("click"); await settle();
     const dialog=w!.get(".modal-scrim");
     if(variant==="footer")await dialog.get(".modal-footer .btn-secondary").trigger("click");
-    else if(variant==="scrim"){await dialog.get(".modal-head").trigger("click");expect(w!.find(".modal-scrim").exists()).toBe(true);await dialog.trigger("click");}
     else await dialog.trigger("keydown",{key:"Escape"});
     await settle(); expect(w!.find(".modal-scrim").exists()).toBe(false); expect(m.reconnect).not.toHaveBeenCalled(); expect(m.authorize).not.toHaveBeenCalled();
   });

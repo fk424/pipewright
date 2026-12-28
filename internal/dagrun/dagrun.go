@@ -107,6 +107,12 @@ func StubStageExecutor(ctx context.Context, _ *run.Run, stage pipeline.Stage, re
 		if jb.Type == pipeline.KubernetesJobType {
 			return runretry.ErrUnavailable
 		}
+		if strings.TrimSpace(jb.Type) == "write_file" {
+			_ = rep.JobRunning(ctx, jb.ID)
+			_ = rep.JobReporter(jb.ID).Log(ctx, "stderr", "write_file 节点仅支持在远程 Runner 主机工作区执行；当前未启用真实阶段执行器，已拒绝放行")
+			_ = rep.JobDone(context.WithoutCancel(ctx), jb.ID, run.StepFailed)
+			return runretry.ErrUnavailable
+		}
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -336,6 +342,9 @@ func (r *Runner) Run(ctx context.Context, rn *run.Run, sink run.StepSink) error 
 		jobOrdinals[id] = m
 		if recovering {
 			active, failed, skipped := false, false, false
+			if id == "stg_deploy" {
+				logRecoveryStageDecisions(rn.ID, id, ex)
+			}
 			for _, jb := range st.Jobs {
 				n, _ := ex.Node(id, jb.ID)
 				d := ex.Decision(n)
@@ -505,6 +514,9 @@ func (r *Runner) Run(ctx context.Context, rn *run.Run, sink run.StepSink) error 
 		if errors.Is(execErr, run.ErrSuspended) {
 			return execErr
 		}
+		if execErr != nil {
+			_ = rep.Log(context.WithoutCancel(ctx), "stderr", fmt.Sprintf("阶段「%s」执行最终失败：%v（job 状态可能仍显示成功，失败点可能在阶段收尾）", stage.Name, execErr))
+		}
 		sweep := run.StepSuccess
 		if execErr != nil {
 			sweep = run.StepFailed
@@ -526,6 +538,18 @@ func (r *Runner) Run(ctx context.Context, rn *run.Run, sink run.StepSink) error 
 				}
 			}
 			rep := &stageReporter{sink: tap, mu: &mu, jobOrd: jobOrdinals[id], firstOrd: stageFirstOrd[id], seeded: seeded}
+			if id == "stg_deploy" {
+				deps := pipeline.StageDependencies(stages)[id]
+				upstream := make([]string, 0, len(deps))
+				for _, dep := range deps {
+					upstream = append(upstream, fmt.Sprintf("%s=%s", dep, result[dep].Status))
+				}
+				reason := "上游阶段未成功"
+				if nr.Status == dag.StatusCanceled {
+					reason = "运行在阶段开始前被取消"
+				}
+				_ = rep.Log(context.WithoutCancel(ctx), "stderr", fmt.Sprintf("阶段 Deploy 未执行：%s；阶段状态=%s；上游状态=[%s]", reason, nr.Status, strings.Join(upstream, ", ")))
+			}
 			rep.finishRemaining(ctx, run.StepSkipped)
 		}
 	}
@@ -573,6 +597,25 @@ func recordUnstartedStageSkip(ctx context.Context, ex runretry.Execution, stage,
 		}
 	}
 	return nil
+}
+
+// logRecoveryStageDecisions records the recovery planner state before the DAG
+// seeds a stage result. This explains skips that never reach the stage executor.
+func logRecoveryStageDecisions(runID, stageID string, ex runretry.Execution) {
+	parts := make([]string, 0, 7)
+	for _, jobID := range []string{"job_deploy"} {
+		if n, ok := ex.Node(stageID, jobID); ok {
+			d := ex.Decision(n)
+			parts = append(parts, fmt.Sprintf("job=%s action=%s status=%s reasons=%v", jobID, d.Action, d.Status, d.Reasons))
+		}
+	}
+	for _, key := range []string{"init", "gate", "services", "jobs_done", "cleanup", "barrier"} {
+		if n, ok := ex.ControlNode(stageID, key); ok {
+			d := ex.Decision(n)
+			parts = append(parts, fmt.Sprintf("control=%s action=%s status=%s reasons=%v", key, d.Action, d.Status, d.Reasons))
+		}
+	}
+	log.Printf("[recovery-dag] run=%s stage=%s decisions: %s", runID, stageID, strings.Join(parts, "; "))
 }
 
 // tapSink 包装真实 StepSink:在转发 Log 的同时把日志行旁路进限量尾部缓冲,供阶段失败时

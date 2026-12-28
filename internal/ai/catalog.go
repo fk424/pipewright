@@ -32,6 +32,8 @@ func BuiltinNodeCatalog() []NodeKind {
 			Description: "把构建出的镜像推送到镜像仓库。通常紧随 build_image,部署 image 产物前需要。"},
 		{Type: "script", Label: "自定义脚本", Category: "build",
 			Description: "隔离容器内执行任意命令(跑测试、lint、代码扫描、自定义步骤等)。"},
+		{Type: "write_file", Label: "写入文件", Category: "custom",
+			Description: "在远程 Runner 主机工作区原子写入一个相对路径文件(filePath)。三种来源按优先级:contentFile(从工作区相对路径读取源文件)、content(直接写文本)、commands/lines(旧方式,每行 echo/print)。contentFile/content 默认按环境变量展开 ${VAR}/$VAR(如 ${PIPEWRIGHT_COMMIT_SHORT},用 \\$ 转义字面 $);expandVariables=false 则整段原样写入。"},
 		{Type: "deploy_ssh", Label: "SSH 部署", Category: "deploy",
 			Description: "经 SSH 把产物(jar/dist/image)部署到目标服务器。"},
 		{Type: "deploy_frontend", Label: "前端推送部署", Category: "deploy",

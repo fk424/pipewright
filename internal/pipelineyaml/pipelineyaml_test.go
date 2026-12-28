@@ -478,3 +478,95 @@ func TestParseMatrixCellCap(t *testing.T) {
 		t.Fatalf("cell 爆炸应回 ErrParse∧ErrInvalidStage, got %v", err)
 	}
 }
+
+func TestWriteFileJobYAMLRoundTripUsesConfig(t *testing.T) {
+	doc := `version: 1
+stages:
+  - id: src
+    name: Source
+    kind: source
+    jobs: [{id: source, name: source, type: git_source}]
+  - id: prepare
+    name: Prepare
+    kind: build
+    needs: [src]
+    jobs:
+      - id: env
+        name: Write env
+        type: write_file
+        config:
+          filePath: .env.runtime
+          commands: |
+            echo "ENV=$ENV"
+            print "DONE"
+`
+	cfg, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	job := cfg.Spec.Stages[1].Jobs[0]
+	if job.Config["filePath"] != ".env.runtime" || job.Config["commands"] != "echo \"ENV=$ENV\"\nprint \"DONE\"\n" {
+		t.Fatalf("parsed config = %#v", job.Config)
+	}
+	out, err := Marshal(cfg.Spec)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if strings.Contains(string(out), "script:") {
+		t.Fatalf("write_file must not be rendered as a script block:\n%s", out)
+	}
+	parsed, err := Parse(out)
+	if err != nil {
+		t.Fatalf("re-Parse: %v\n%s", err, out)
+	}
+	round := parsed.Spec.Stages[1].Jobs[0]
+	if round.Config["filePath"] != ".env.runtime" || round.Config["commands"] != job.Config["commands"] {
+		t.Fatalf("round-trip config = %#v, want %#v", round.Config, job.Config)
+	}
+}
+
+func TestWriteFileContentYAMLRoundTripUsesConfig(t *testing.T) {
+	doc := `version: 1
+stages:
+  - id: src
+    name: Source
+    kind: source
+    jobs: [{id: source, name: source, type: git_source}]
+  - id: prepare
+    name: Prepare
+    kind: build
+    needs: [src]
+    jobs:
+      - id: env
+        name: Write env
+        type: write_file
+        config:
+          filePath: .env
+          content: |
+            IMAGE_TAG=${PIPEWRIGHT_COMMIT_SHORT}
+            ENV=${ENV}
+`
+	cfg, err := Parse([]byte(doc))
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	job := cfg.Spec.Stages[1].Jobs[0]
+	if job.Config["filePath"] != ".env" || job.Config["content"] != "IMAGE_TAG=${PIPEWRIGHT_COMMIT_SHORT}\nENV=${ENV}\n" {
+		t.Fatalf("parsed config = %#v", job.Config)
+	}
+	out, err := Marshal(cfg.Spec)
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	if strings.Contains(string(out), "script:") {
+		t.Fatalf("write_file must not be rendered as a script block:\n%s", out)
+	}
+	parsed, err := Parse(out)
+	if err != nil {
+		t.Fatalf("re-Parse: %v\n%s", err, out)
+	}
+	round := parsed.Spec.Stages[1].Jobs[0]
+	if round.Config["filePath"] != ".env" || round.Config["content"] != job.Config["content"] {
+		t.Fatalf("round-trip config = %#v, want %#v", round.Config, job.Config)
+	}
+}

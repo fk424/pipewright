@@ -79,8 +79,23 @@ type retryCountingDriver struct {
 }
 
 func (d *retryCountingDriver) Binary() string { return "fixture" }
+func tracedScriptUserCommand(script string) string {
+	const marker = "done <<'"
+	if i := strings.Index(script, marker); i >= 0 {
+		rest := script[i+len(marker):]
+		if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
+			rest = rest[nl+1:]
+			if end := strings.IndexByte(rest, '\n'); end >= 0 {
+				rest = rest[:end]
+			}
+			return strings.TrimSpace(rest)
+		}
+	}
+	return strings.TrimSpace(strings.TrimPrefix(script, "set -e\n"))
+}
+
 func (d *retryCountingDriver) RunToolchain(_ context.Context, _ string, ws, _ string, env, cmd []string, _ pipeline.Resource, opts ToolchainRunOptions, onLine func(string, string)) (int, error) {
-	name := strings.TrimSpace(strings.TrimPrefix(cmd[2], "set -e\n"))
+	name := tracedScriptUserCommand(cmd[2])
 	for _, v := range env {
 		if strings.HasPrefix(v, "MATRIX_OS=") {
 			name += "/" + strings.TrimPrefix(v, "MATRIX_OS=")
@@ -709,7 +724,7 @@ func (f *retryRemoteFixture) Exec(_ context.Context, server string, args []strin
 		return &target.ExecResult{}, nil
 	}
 	if len(args) > 1 && args[0] == "docker" && args[1] == "run" {
-		name := strings.TrimSpace(strings.TrimPrefix(args[len(args)-1], "set -e\n"))
+		name := tracedScriptUserCommand(args[len(args)-1])
 		f.counts[name]++
 		if name == "remoteB" && f.fail {
 			return &target.ExecResult{ExitCode: 1}, nil

@@ -24,7 +24,7 @@ export interface PipelineJob {
   /** Card subtitle — may be empty */
   summary: string
   /** Arbitrary KV object; free-form in this story, tightened in 2-4/2-6 */
-  config: Record<string, string>
+  config: Record<string, any>
   /**
    * Intra-stage job-level dependencies: IDs of other jobs *in the same stage* this
    * job depends on. Canvas semantics — horizontal link = serial (this `needs` that);
@@ -118,7 +118,7 @@ export interface SavePipelineInput {
       name: string
       type: string
       summary?: string
-      config?: Record<string, string>
+      config?: Record<string, any>
     }>
   }>
 }

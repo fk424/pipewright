@@ -70,13 +70,13 @@ describe('AI generation wizard exact local controls', () => {
     await settle()
   }
 
-  it.each(['backdrop','header','idle-cancel'] as const)(
+  it.each(['header','idle-cancel'] as const)(
     'closes the idle wizard via %s without generation or apply',
     async control => {
       await showWizard()
       await wrapper!.get('.wiz-panel').trigger('click')
       expect(wrapper!.emitted('close')).toBeUndefined()
-      const selectors = { backdrop: '.wiz-backdrop', header: '.wiz-close' }
+      const selectors = { header: '.wiz-close' }
       const close = control === 'idle-cancel' ? button('.wiz-footer button', 'wizCancel') : wrapper!.get(selectors[control])
       await close.trigger('click')
       expect(wrapper!.emitted('close')).toEqual([[]])
@@ -84,6 +84,16 @@ describe('AI generation wizard exact local controls', () => {
       expect(aiApply).not.toHaveBeenCalled()
     },
   )
+
+  it('keeps the idle wizard open when its backdrop is clicked', async () => {
+    await showWizard()
+    await wrapper!.get('.wiz-panel').trigger('click')
+    expect(wrapper!.emitted('close')).toBeUndefined()
+    await wrapper!.get('.wiz-backdrop').trigger('click')
+    expect(wrapper!.emitted('close')).toBeUndefined()
+    expect(aiGenerate).not.toHaveBeenCalled()
+    expect(aiApply).not.toHaveBeenCalled()
+  })
 
   it('navigates to AI settings from the unavailable link and closes without applying', async () => {
     const router = await showWizard(true)

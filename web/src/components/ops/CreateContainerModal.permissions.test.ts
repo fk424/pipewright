@@ -84,12 +84,12 @@ it('uses the independent AI decision and discards a late suggestion after withdr
   expect(createContainer).not.toHaveBeenCalled()
 })
 
-it('dismisses from the backdrop, header and footer without creating a container', async () => {
+it('dismisses from the header and footer without creating a container', async () => {
   const view = await open()
-  for (const selector of ['.modal-scrim', '.modal__close', '.btn--ghost']) {
+  for (const selector of ['.modal__close', '.btn--ghost']) {
     await view.get(selector).trigger('click')
   }
-  expect(view.emitted('close')).toHaveLength(3)
+  expect(view.emitted('close')).toHaveLength(2)
   expect(createContainer).not.toHaveBeenCalled()
   expect(suggestCommand).not.toHaveBeenCalled()
 })

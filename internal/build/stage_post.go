@@ -8,6 +8,7 @@ import (
 
 	"github.com/huangchengsir/pipewright/internal/dagrun"
 	"github.com/huangchengsir/pipewright/internal/pipeline"
+	"github.com/huangchengsir/pipewright/internal/project"
 	"github.com/huangchengsir/pipewright/internal/run"
 )
 
@@ -21,7 +22,7 @@ import (
 const postTotalTimeout = 10 * time.Minute
 
 // runStagePost 按 condition 顺序执行阶段后置步骤。stageFailed 表示阶段主体是否失败(on_failure/on_success 据此)。
-func (b *Builder) runStagePost(ctx context.Context, sink run.StepSink, r *run.Run, stage pipeline.Stage, workspace string, stageFailed bool, rep dagrun.StageReporter) {
+func (b *Builder) runStagePost(ctx context.Context, sink run.StepSink, r *run.Run, proj *project.Project, settings *pipeline.Settings, stage pipeline.Stage, workspace string, stageFailed bool, rep dagrun.StageReporter) {
 	if err := tenancy.VerifyExecution(ctx); err != nil {
 		return
 	}
@@ -42,12 +43,12 @@ func (b *Builder) runStagePost(ctx context.Context, sink run.StepSink, r *run.Ru
 		_ = rep.Log(ctx, streamStdout, fmt.Sprintf("→ 阶段后置步骤 #%d(condition=%s,阶段%s)…", i+1, ps.Condition, statusWord))
 		step := pipeline.PipelineStep{
 			Type:     pipeline.StepTypeScript,
-			Image:    ps.Image,
+			Image:    pipeline.EffectiveScriptImage(ps.Image, settings),
 			Commands: ps.Commands,
 			WorkDir:  ps.WorkDir,
 		}
-		// post 也享运行参数环境(便于引用分支/参数);不接步骤输出捕获(post 不向下游传值)。
-		step.Env = appendSourceEnv(ctx, r, append(runParamsAsEnv(r.Trigger.Params), step.Env...))
+		// post 也享完整合并后的脚本环境;不接步骤输出捕获(post 不向下游传值)。
+		step.Env = scriptEnvironment(ctx, r, proj, settings, nil, nil)
 		if err := b.scriptEvidenceBuilder(sink).runScriptStep(ctx, sink, 0, step, workspace); err != nil {
 			// best-effort:记日志,继续后续 post 步骤,绝不覆盖阶段结果。
 			_ = rep.Log(ctx, streamStderr, fmt.Sprintf("· 阶段后置步骤 #%d 未成功(best-effort,不影响阶段结果):%v", i+1, err))

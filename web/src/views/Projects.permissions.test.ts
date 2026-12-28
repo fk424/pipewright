@@ -173,7 +173,7 @@ describe('Projects remaining control interactions',()=>{
    else if(close==='cancel')await dialog.get('.modal-footer button:first-child').trigger('click')
    else if(close==='escape')await dialog.trigger('keydown',{key:'Escape'})
    else await dialog.trigger('click')
-   await settle();expect(w!.find('[role="dialog"]').exists()).toBe(modal==='create' && close==='scrim')
+   await settle();expect(w!.find('[role="dialog"]').exists()).toBe(close==='scrim')
    expect(createProject).not.toHaveBeenCalled();expect(updateProject).not.toHaveBeenCalled();expect(deleteProject).not.toHaveBeenCalled();expect(triggerManual).not.toHaveBeenCalled()
   })
   it('selects a configured environment in the project run dialog',async()=>{

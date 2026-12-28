@@ -292,7 +292,10 @@ func TestToolchainSubdirectoryKeepsMountRoot(t *testing.T) {
 		t.Fatal(err)
 	}
 	args := c.execs[0].args
-	if !reflect.DeepEqual(args[:7], []string{"run", "--rm", "-v", "/source:/workspace", "-w", "/workspace/backend", "alpine"}) {
+	if len(args) < 9 || args[0] != "run" || args[1] != "--name" || !strings.HasPrefix(args[2], "pipewright-build-") {
+		t.Fatal(args)
+	}
+	if !reflect.DeepEqual(args[3:9], []string{"--rm", "-v", "/source:/workspace", "-w", "/workspace/backend", "alpine"}) {
 		t.Fatal(args)
 	}
 }

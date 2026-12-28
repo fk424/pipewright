@@ -16,6 +16,7 @@ const allGroups = computed(() => [
     label: t("kubernetes.groups.resources"),
     sections: [
       { path: "/settings/servers", label: t("settingsHub.navServers") },
+      { path: "/settings/docker", label: "Docker" },
       { path: "/settings/kubernetes", label: "Kubernetes" },
       {
         path: "/settings/dns-providers",

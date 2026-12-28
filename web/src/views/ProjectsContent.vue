@@ -26,6 +26,7 @@ import PermissionGate from '../components/PermissionGate.vue'
 import {usePermission} from '../composables/usePermission'
 import {usePermissionStore} from '../stores/permissions'
 import {useIdentityRequestScope} from '../composables/useAuthorizedRequestScope'
+import {useEscapeKey} from '../composables/useEscapeKey'
 import type {PermissionQuery} from '../api/access'
 import { configRevisionOf } from '../api/configRevision'
 import { selectCreatedOnboardingProject } from '../composables/useOnboarding'
@@ -169,7 +170,7 @@ const createCredentialUsePermission=usePermission(()=>query('credential.use',cre
 const isPlainHTTPRepo = computed(() => createForm.value.repoUrl.trim().toLowerCase().startsWith('http://'))
 const isSSHRepo = computed(() => /^(ssh:\/\/|[^\s@/:]+@[^\s@/:]+:)/i.test(createForm.value.repoUrl.trim()))
 const inlineCredentialTypes = computed<CredentialType[]>(() => isSSHRepo.value ? ['ssh_key', 'ssh_password'] : ['git_token', 'git_http'])
-const inlineCredentialLabels: Record<CredentialType, string> = {
+const inlineCredentialLabels: Partial<Record<CredentialType, string>> = {
   git_token: 'typeGitToken', git_http: 'typeGitHttp', ssh_key: 'typeSshKey',
   ssh_password: 'typeSshPassword', registry: 'typeRegistry',
 }
@@ -233,6 +234,7 @@ function closeCreateModal(): void {
   if (createSubmitting.value) return
   createModalOpen.value = false
 }
+
 
 function clearCreateErrors(): void {
   createErrors.value = { name: '', repoUrl: '', credentialId: '' }
@@ -451,6 +453,7 @@ function closeRenameModal(): void {
   renamingProject.value = null
 }
 
+
 async function handleRenameSubmit(): Promise<void> {
   if (!renamingProject.value||!can("project.edit",renamingProject.value.id)||renameSubmitting.value||(repairCredential.value&&renameCredentialId.value!==""&&!can("credential.use",renameCredentialId.value))) return
   if (repairCredential.value && !renameCredentialId.value) {
@@ -511,6 +514,7 @@ function closeDeleteModal(): void {
   deleteModalOpen.value = false
   deletingProject.value = null
 }
+
 
 async function confirmDelete(): Promise<void> {
   if (!deletingProject.value||!can("project.delete",deletingProject.value.id)||deleteSubmitting.value) return
@@ -650,6 +654,13 @@ function closeTriggerModal(): void {
   referenceLoadSeq++
   commitLoadSeq++
 }
+
+useEscapeKey(() => {
+  if (triggerModalOpen.value) closeTriggerModal()
+  else if (createModalOpen.value) closeCreateModal()
+  else if (renameModalOpen.value) closeRenameModal()
+  else if (deleteModalOpen.value) closeDeleteModal()
+})
 
 function consumeOnboardingQuery(): void {
   if (loadState.value !== 'idle') return
@@ -1083,8 +1094,6 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
       role="dialog"
       :aria-label="t('projects.triggerDialogAria', { name: triggerProject.name })"
       aria-modal="true"
-      @keydown.esc="closeTriggerModal"
-      @click.self="closeTriggerModal"
     >
       <div class="modal modal--sm">
         <!-- Header -->
@@ -1249,7 +1258,6 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
       role="dialog"
       :aria-label="t('projects.newProject')"
       aria-modal="true"
-      @keydown.esc="closeCreateModal"
     >
       <div class="modal">
         <!-- Header -->
@@ -1552,8 +1560,6 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
       role="dialog"
       :aria-label="repairCredential ? t('onboardingFlow.actions.repairCredential') : t('projects.renameTitle')"
       aria-modal="true"
-      @keydown.esc="closeRenameModal"
-      @click.self="closeRenameModal"
     >
       <div class="modal modal--sm">
         <div class="modal-head">
@@ -1654,8 +1660,6 @@ const filteredVisibleCount=computed(()=>filteredProjects.value.filter(p=>can('pr
       role="dialog"
       :aria-label="t('projects.deleteDialogAria')"
       aria-modal="true"
-      @keydown.esc="closeDeleteModal"
-      @click.self="closeDeleteModal"
     >
       <div class="modal modal--sm">
         <div class="modal-head">

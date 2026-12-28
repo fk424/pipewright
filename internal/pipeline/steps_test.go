@@ -107,13 +107,19 @@ func TestSettingsStepEmptyNameRejected(t *testing.T) {
 	}
 }
 
-func TestSettingsStepMissingImageRejected(t *testing.T) {
+func TestSettingsStepOmittedImageResolvesProjectDefaultAtExecution(t *testing.T) {
 	svc, _, _, _, projID := newSettingsSvc(t)
-	_, err := svc.Save(context.Background(), projID, SettingsInput{
+	got, err := svc.Save(context.Background(), projID, SettingsInput{
 		Steps: []PipelineStep{{Name: "build", Commands: []string{"make"}}},
 	})
-	if err == nil || !strings.Contains(err.Error(), "requires an image") {
-		t.Fatalf("err = %v, want ErrInvalidStep (image)", err)
+	if err != nil {
+		t.Fatalf("save step without image: %v", err)
+	}
+	if len(got.Steps) != 1 || got.Steps[0].Image != "" {
+		t.Fatalf("saved steps = %+v, want empty image resolved to project default at execution", got.Steps)
+	}
+	if image := EffectiveScriptImage(got.Steps[0].Image, got); image != DefaultExecutionImage {
+		t.Fatalf("effective image = %q, want platform default %q", image, DefaultExecutionImage)
 	}
 }
 

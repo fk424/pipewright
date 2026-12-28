@@ -561,7 +561,10 @@ func (e *execution) Finish(ctx context.Context, n NodeRef, o Outcome) error {
 		if checkpointErr != nil && reason == "" {
 			reason = "checkpoint_unavailable"
 		}
-		drained := n.ControlKey == "cleanup" && o.Status == "success" && o.ExternalOutcome == "verified"
+		// A successful cleanup with no external effect is already drained. Keep
+		// the activity blocked for outcomes that do not explicitly prove cleanup.
+		drained := n.ControlKey == "cleanup" && o.Status == "success" &&
+			(o.ExternalOutcome == "none" || o.ExternalOutcome == "verified")
 		if _, err := q.ExecContext(tx, "UPDATE run_retry_lineages SET checkpoint_bytes=? WHERE root_id=?", used-int64(len(old))+int64(len(cipher)), e.l.root); err != nil {
 			return err
 		}

@@ -42,7 +42,7 @@ beforeEach(()=>{
       return pipeline('Unexpected further read','cfg-2')
     }
     if(url==='/api/projects/p/pipeline/settings')return bindConfigRevision({
-      build:{model:'dockerfile',dockerfilePath:'Dockerfile',toolchain:{language:'',version:''},artifactType:'image',
+      build:{model:'dockerfile',dockerfilePath:'Dockerfile',defaultImage:'alpine:3.20',toolchain:{language:'',version:''},artifactType:'image',
         vars:[],cache:{enabled:false,paths:[]}},
       environments:[],updatedAt:'',
     },'cfg-2')

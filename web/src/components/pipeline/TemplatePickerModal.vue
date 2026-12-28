@@ -24,6 +24,7 @@ import {
 import type { PipelineDTO, PipelineStage } from '../../api/pipeline'
 import { HttpError } from '../../api/http'
 import { useProjectConfigCommit } from '../../composables/useProjectConfigRevisions'
+import { useEscapeKey } from '../../composables/useEscapeKey'
 
 const props = defineProps<{
   projectId: string
@@ -56,6 +57,8 @@ function close() {
   generation++
   emit('close')
 }
+
+useEscapeKey(close)
 
 type Mode = 'apply' | 'save'
 const mode = ref<Mode>('apply')
@@ -199,7 +202,7 @@ watch(scope.active, active => { if (active) void loadTemplates() }, {immediate:t
 </script>
 
 <template>
-  <div v-if="open && scope.active()" class="scrim" @click.self="!applying && !saving && close()">
+  <div v-if="open && scope.active()" class="scrim">
     <div class="modal" role="dialog" aria-modal="true" :aria-label="t('pipelinePanels.tplAria')">
       <header class="head">
         <h2 class="title">{{ t('pipelinePanels.tplTitle') }}</h2>

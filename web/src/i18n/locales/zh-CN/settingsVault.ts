@@ -58,6 +58,8 @@ export default {
   typeSshKey: 'SSH 私钥',
   typeSshPassword: 'SSH 密码',
   typeRegistry: '镜像仓库',
+  typeDnsToken: 'DNS 令牌',
+  typeGenericSecret: '通用敏感值',
 
   maskTitle: '掩码值（编辑中可查看明文）',
   maskAria: '掩码: {value}',

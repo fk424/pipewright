@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"io"
@@ -199,6 +200,15 @@ func makeRollbackEnvironmentHandler(envSvc *environments.Service, deploySvc depl
 			writeError(w, http.StatusUnprocessableEntity, "artifact_not_found", "上一次成功部署无可重发产物")
 			return
 		}
+		config, configErr := runSvc.GetDeploymentConfig(r.Context(), rt.RunID)
+		if configErr != nil {
+			if errors.Is(configErr, sql.ErrNoRows) {
+				writeError(w, http.StatusUnprocessableEntity, "deployment_config_not_found", "历史部署配置不可用，请重新部署后再回滚")
+			} else {
+				writeError(w, http.StatusInternalServerError, "deployment_config_unavailable", "无法读取历史部署配置")
+			}
+			return
+		}
 
 		// 复用既有部署链路重发上一次成功部署的产物到原目标机(默认 rolling 策略)。
 		rollback, ok := deploySvc.(deploy.RollbackService)
@@ -210,6 +220,7 @@ func makeRollbackEnvironmentHandler(envSvc *environments.Service, deploySvc depl
 			RunID:      rt.RunID,
 			ArtifactID: rt.ArtifactID,
 			ServerIDs:  rt.ServerIDs,
+			Config:     config,
 		})
 		if derr != nil {
 			writeDeployError(w, derr)

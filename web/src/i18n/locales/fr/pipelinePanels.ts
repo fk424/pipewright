@@ -76,7 +76,7 @@ export default {
   envServerUnavailable: "Inaccessible ou supprimé",
   envEnvVars: 'Variables d’environnement',
   envVarKeyAria: 'Clé de la variable',
-  envEnvVarsHint: "Pour les builds/scripts ; remplace les variables de projet de même nom. Le env du nœud est prioritaire. Aucune injection dans l’environnement d’exécution Docker distant.",
+  envEnvVarsHint: "Noms de variables d’environnement simples sans préfixe pour les builds/scripts ; les anciens alias PW_PROJ_VAR_*, PW_ENV_VAR_* et PW_PARAM_* sont également conservés. Les variables d’environnement/identifiants remplacent celles du projet de même nom et le env du nœud (y compris script.env) est prioritaire. Les références du coffre sont résolues à l’exécution.",
   envRegistryCredUnavailable: "{id} (indisponible)",
   envRegistryCredWarning: "L’identifiant du registre est inaccessible, supprimé ou de type incorrect. Sa référence est conservée.",
   envVaultCredAria: 'Identifiant du Vault',
@@ -105,6 +105,9 @@ export default {
   // ─── VarsCacheTab ──────────────────────────────────────────────
   vcBuildVars: "Variables du projet (builds/scripts)",
   vcBuildVarsSub: "Valeurs par défaut du projet ; l’environnement sélectionné remplace les valeurs de même nom, puis le env du nœud est prioritaire. Les secrets utilisent des références au Vault.",
+  vcDefaultImage: "Image d’exécution par défaut du projet",
+  vcDefaultImageSub: "Les nœuds de script sans image s’exécutent dans un conteneur de cette image ; une image explicite du nœud est prioritaire.",
+  vcDefaultImageAria: "Image d’exécution par défaut",
   vcColKey: 'Clé',
   vcColValueRef: 'Valeur / référence',
   vcColSource: 'Source',

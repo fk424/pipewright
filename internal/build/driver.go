@@ -59,6 +59,24 @@ type execCommander struct{}
 
 type unavailableLocalCommander struct{}
 
+type dockerHostCommander struct {
+	inner Commander
+	host  string
+}
+
+func (c dockerHostCommander) args(args []string) []string {
+	if c.host == "" {
+		return args
+	}
+	return append([]string{"--host", c.host}, args...)
+}
+func (c dockerHostCommander) Run(ctx context.Context, name string, args []string, stdin string) (string, string, int, error) {
+	return c.inner.Run(ctx, name, c.args(args), stdin)
+}
+func (c dockerHostCommander) Stream(ctx context.Context, name string, args []string, stdin string, onLine func(string, string)) (int, error) {
+	return c.inner.Stream(ctx, name, c.args(args), stdin, onLine)
+}
+
 func (unavailableLocalCommander) Run(context.Context, string, []string, string) (string, string, int, error) {
 	return "", "", -1, ErrNoContainerCLI
 }

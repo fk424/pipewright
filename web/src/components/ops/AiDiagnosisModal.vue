@@ -12,6 +12,7 @@ import { useI18n } from 'vue-i18n'
 import { diagnoseContainer, type ContainerDiagnosis } from '../../api/containers'
 import { HttpError } from '../../api/http'
 import { useToast } from '../../composables/useToast'
+import { useEscapeKey } from '../../composables/useEscapeKey'
 
 const props = defineProps<{ serverId: string; containerName: string }>()
 const emit = defineEmits<{ (e: 'close'): void }>()
@@ -89,10 +90,11 @@ watch([permission.allowed,()=>permissions.activeTeam,()=>session.user,()=>props.
   else resetTransport()
 },{immediate:true,flush:'sync'})
 onBeforeUnmount(resetTransport)
+useEscapeKey(() => emit('close'))
 </script>
 
 <template>
-  <div class="modal-scrim" @click.self="emit('close')">
+  <div class="modal-scrim">
     <div class="modal" role="dialog" :aria-label="t('opsContainer.diag.dialogAria')">
       <header class="modal__head">
         <h3 class="modal__title">

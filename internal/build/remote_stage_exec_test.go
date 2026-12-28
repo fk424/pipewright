@@ -3,6 +3,7 @@ package build
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/huangchengsir/pipewright/internal/dagrun"
 	"github.com/huangchengsir/pipewright/internal/pipeline"
 	"github.com/huangchengsir/pipewright/internal/project"
 	"github.com/huangchengsir/pipewright/internal/run"
@@ -22,15 +24,42 @@ type fakeRemoteTarget struct {
 	serverIDs map[string]bool
 	cmds      [][]string
 	uploaded  []byte
+	envFiles  map[string]string
 }
 
-func (f *fakeRemoteTarget) ExecWithStdin(ctx context.Context, serverID string, cmd []string, _ io.Reader) (*target.ExecResult, error) {
+func (f *fakeRemoteTarget) ExecWithStdin(ctx context.Context, serverID string, cmd []string, input io.Reader) (*target.ExecResult, error) {
 	if f.serverIDs == nil {
 		f.serverIDs = map[string]bool{}
 	}
 	f.serverIDs[serverID] = true
 	f.cmds = append(f.cmds, cmd)
+	if len(cmd) > 4 && cmd[0] == "sh" && cmd[3] == "pipewright-env" && input != nil {
+		data, err := io.ReadAll(input)
+		if err != nil {
+			return nil, err
+		}
+		if f.envFiles == nil {
+			f.envFiles = map[string]string{}
+		}
+		f.envFiles[cmd[4]] = string(data)
+	}
 	return &target.ExecResult{Stdout: "PIPEWRIGHT_COMMIT=" + checkoutTestSHA + "\nPIPEWRIGHT_TITLE=fixture title\nPIPEWRIGHT_AUTHOR=fixture author\n", ExitCode: 0}, nil
+}
+
+func remoteDockerRunEnvFile(t *testing.T, target *fakeRemoteTarget, runCmd []string) string {
+	t.Helper()
+	for i := 0; i+1 < len(runCmd); i++ {
+		if runCmd[i] == "--env-file" {
+			path := runCmd[i+1]
+			content, ok := target.envFiles[path]
+			if !ok {
+				t.Fatalf("remote env file %q was not uploaded: %v", path, target.cmds)
+			}
+			return content
+		}
+	}
+	t.Fatalf("docker run missing --env-file: %v", runCmd)
+	return ""
 }
 
 func (f *fakeRemoteTarget) Exec(_ context.Context, serverID string, cmd []string) (*target.ExecResult, error) {
@@ -388,6 +417,48 @@ func TestRecoveryRemoteDriverResolvesRelativeDockerfile(t *testing.T) {
 	}
 }
 
+type recordingStreamTarget struct {
+	fakeRemoteTarget
+	streamCmds [][]string
+	output     []string
+}
+
+func (f *recordingStreamTarget) ExecStreamWithExit(_ context.Context, _ string, cmd []string) (target.ExitStream, error) {
+	f.streamCmds = append(f.streamCmds, cmd)
+	return &fakeExitStream{ReadCloser: io.NopCloser(strings.NewReader(strings.Join(f.output, "\n")))}, nil
+}
+
+func TestStageExecutorRemoteUsesProjectDefaultImageForScriptWithoutImage(t *testing.T) {
+	local := &recordingDriver{}
+	b := newRemoteTestBuilder(local)
+	b.settings = fakeSettings{settings: &pipeline.Settings{Build: pipeline.BuildConfig{DefaultImage: "golang:1.23"}}}
+	tgt := &fakeRemoteTarget{}
+	exec := NewStageExecutorWithRunner(b, nil, fakeRunnerLookup{serverID: "srv-1"}, tgt)
+	rep := &fakeReporter{}
+	job := pipeline.Job{
+		ID: "default-image", Name: "default-image", Type: "script",
+		Config: map[string]any{"commands": "go version"},
+	}
+	if err := exec(context.Background(), &run.Run{ID: "run-1", ProjectID: "p1", Trigger: run.Trigger{Branch: "main"}}, scriptStage(job), rep); err != nil {
+		t.Fatalf("remote exec: %v", err)
+	}
+	if local.callCount != 0 {
+		t.Fatalf("remote script should not call local driver, got %d", local.callCount)
+	}
+	sawDockerRun := false
+	for _, c := range tgt.cmds {
+		if len(c) >= 2 && c[0] == "docker" && c[1] == "run" {
+			sawDockerRun = true
+			if !contains(c, "golang:1.23") {
+				t.Fatalf("docker run missing project default image: %v", c)
+			}
+		}
+	}
+	if !sawDockerRun {
+		t.Fatalf("remote script should run in a container, commands=%v", tgt.cmds)
+	}
+}
+
 func TestStageExecutorLocalWhenNoRunner(t *testing.T) {
 	local := &recordingDriver{}
 	b := newRemoteTestBuilder(local)
@@ -420,5 +491,62 @@ func TestStageExecutorNilRunnerIsLocal(t *testing.T) {
 	}
 	if local.callCount != 1 {
 		t.Fatalf("nil runner 应纯本地,实际 driver 调 %d 次", local.callCount)
+	}
+}
+
+func TestRemoteStageCheckpointCleanupControlIgnoresBusinessCancel(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		executeErr    error
+		cleanupStatus string
+		drained       int
+	}{
+		{name: "business-cancel", executeErr: run.ErrCanceled, cleanupStatus: run.StepSuccess, drained: 1},
+		{name: "unverified-container-cleanup", executeErr: errors.Join(run.ErrCanceled, errToolchainCleanup), cleanupStatus: "outcome_unknown", drained: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec := retrySpec(retryJob("work"))
+			h := newRetryHarness(t, spec)
+			ctx, err := h.s.Prepare(context.Background(), "root")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ex, ok := runretry.ExecutionFrom(ctx)
+			if !ok {
+				t.Fatal("missing execution")
+			}
+			rep := &fakeReporter{}
+			err = h.b.runRemoteStageCheckpoint(ctx, spec.Stages[0], rep, ex, h.b.driver, func(report dagrun.StageReporter) error {
+				if err := report.JobRunning(ctx, "work"); err != nil {
+					return err
+				}
+				if err := report.JobDone(context.WithoutCancel(ctx), "work", run.StepFailed); err != nil {
+					return err
+				}
+				return tc.executeErr
+			})
+			if err == nil || !errors.Is(err, run.ErrCanceled) {
+				t.Fatalf("stage error = %v, want canceled", err)
+			}
+			if got := errors.Is(err, errToolchainCleanup); got != (tc.cleanupStatus != run.StepSuccess) {
+				t.Fatalf("cleanup error marker = %t, want %t", got, tc.cleanupStatus != run.StepSuccess)
+			}
+			cleanup, ok := ex.ControlNode("stage", "cleanup")
+			if !ok {
+				t.Fatal("missing cleanup control")
+			}
+			var status string
+			var drained int
+			if err := h.store.DB.QueryRow("SELECT status,resources_drained FROM run_retry_nodes WHERE attempt_id='root' AND node_key=?", cleanup.Key).Scan(&status, &drained); err != nil {
+				t.Fatal(err)
+			}
+			if status != tc.cleanupStatus || drained != tc.drained {
+				t.Fatalf("cleanup control status=%q drained=%d, want %q drained=%d", status, drained, tc.cleanupStatus, tc.drained)
+			}
+			ok, err = h.s.ResourcesDrained(context.Background(), "root")
+			if err != nil || ok != (tc.drained == 1) {
+				t.Fatalf("ResourcesDrained=%v err=%v, want %v", ok, err, tc.drained == 1)
+			}
+		})
 	}
 }

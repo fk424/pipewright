@@ -54,13 +54,13 @@ function inspect() {
 }
 
 describe('container inspection and server overview controls', () => {
-  it('closes container inspection from the backdrop and keeps clicks inside the dialog open', async () => {
+  it('keeps container inspection open from the backdrop and keeps clicks inside the dialog open', async () => {
     const wrapper = inspect()
     await flushPromises()
     await wrapper.get('[role=dialog]').trigger('click')
     expect(wrapper.emitted('close')).toBeUndefined()
     await wrapper.get('.ci-backdrop').trigger('click')
-    expect(wrapper.emitted('close')).toEqual([[]])
+    expect(wrapper.emitted('close')).toBeUndefined()
   })
 
   it('lets the user close container inspection after its read permission is withdrawn', async () => {

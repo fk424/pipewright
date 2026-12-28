@@ -53,7 +53,7 @@ func TestMavenCacheExecutionMatrix(t *testing.T) {
 					jb := scriptJobWithConfig("build", "maven:3.9", "mvn package", tc.node)
 					jb.Config["workDir"] = "backend"
 					root := "/workspace"
-					original := []string{"sh", "-c", "set -e\nmvn package"}
+					original := []string{"sh", "-c", containerScriptTraceWrapper([]string{"mvn package"})}
 					if kind == pipeline.ArtifactJAR {
 						jb.Type = "build_image"
 						jb.Config["artifactType"], jb.Config["toolchainLanguage"] = kind, "maven"

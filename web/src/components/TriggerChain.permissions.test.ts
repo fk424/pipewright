@@ -123,7 +123,6 @@ it('cancels a reset before any request and never lets its old button confirm a r
  for (const dismiss of [
   () => w.get('.modal-close').trigger('click'),
   () => w.get('.modal-footer .btn-secondary').trigger('click'),
-  () => w.get('.modal-scrim').trigger('click'),
   () => w.get('.modal-scrim').trigger('keydown',{key:'Escape'}),
  ]) {
   await w.get('.secret-wrap>.btn-mini').trigger('click');

@@ -76,7 +76,7 @@ export default {
   envServerUnavailable: "Nicht zugänglich oder gelöscht",
   envEnvVars: 'Umgebungsvariablen',
   envVarKeyAria: 'Variablenschlüssel',
-  envEnvVarsHint: "Für Builds/Skripte; überschreibt gleichnamige Projektvariablen. env des Knotens hat Vorrang. Keine Übergabe an die entfernte Docker-Laufzeit.",
+  envEnvVarsHint: "Einfache Umgebungsvariablennamen ohne Präfix für Builds/Skripte; die bisherigen Aliase PW_PROJ_VAR_*, PW_ENV_VAR_* und PW_PARAM_* bleiben erhalten. Umgebungs-/Anmeldedatenvariablen überschreiben gleichnamige Projektvariablen, und env des Knotens (einschließlich script.env) hat Vorrang. Vault-Referenzen werden zur Ausführungszeit aufgelöst.",
   envRegistryCredUnavailable: "{id} (nicht verfügbar)",
   envRegistryCredWarning: "Die Registry-Anmeldedaten sind nicht zugänglich, gelöscht oder vom falschen Typ. Die Referenz bleibt erhalten.",
   envVaultCredAria: 'Vault-Anmeldedaten',
@@ -105,6 +105,9 @@ export default {
   // ─── VarsCacheTab ──────────────────────────────────────────────
   vcBuildVars: "Projektvariablen (Builds/Skripte)",
   vcBuildVarsSub: "Projektstandardwerte; die ausgewählte Umgebung überschreibt gleichnamige Werte, dann hat env des Knotens Vorrang. Geheimnisse verwenden Vault-Referenzen.",
+  vcDefaultImage: "Standard-Ausführungsimage des Projekts",
+  vcDefaultImageSub: "Skriptknoten ohne Image laufen in einem Container aus diesem Image; ein explizites Knoten-Image hat Vorrang.",
+  vcDefaultImageAria: "Standard-Ausführungsimage",
   vcColKey: 'Schlüssel',
   vcColValueRef: 'Wert / Referenz',
   vcColSource: 'Quelle',

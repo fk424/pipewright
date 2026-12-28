@@ -1,0 +1,10 @@
+CREATE TABLE IF NOT EXISTS docker_connections (
+    id VARCHAR(191) PRIMARY KEY,
+    name VARCHAR(120) NOT NULL,
+    endpoint VARCHAR(2048) NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    is_default BOOLEAN NOT NULL DEFAULT FALSE,
+    revision BIGINT NOT NULL DEFAULT 1,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL
+);

@@ -226,7 +226,16 @@ func setRecoveryCookie(w http.ResponseWriter, r *http.Request, token string) {
 	http.SetCookie(w, &http.Cookie{Name: recoveryCookie, Value: token, Path: "/api/database-recovery", HttpOnly: true, Secure: cookieSecure(r, nil), SameSite: http.SameSiteStrictMode, MaxAge: int(dbmigration.RecoverySessionLifetime.Seconds())})
 }
 func recoveryOrigin(r *http.Request) bool {
-	return r.Header.Get("Origin") != "" && r.Header.Get("Origin") == requestOrigin(r)
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return false
+	}
+	if origin == requestOrigin(r) {
+		return true
+	}
+	// TLS may terminate at a reverse proxy. Require its forwarded scheme to
+	// agree with the browser origin and the preserved request Host.
+	return r.TLS == nil && r.Header.Get("X-Forwarded-Proto") == "https" && origin == "https://"+r.Host
 }
 func recoveryProtection(runtime *dbmigration.Runtime, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

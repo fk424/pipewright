@@ -214,6 +214,31 @@ func mountConfigManagement(r chi.Router, db *sql.DB, svc *configdraft.Service) {
 		w.Header().Set("Cache-Control", "no-store")
 		writeJSON(w, 200, out)
 	})
+	r.Post("/mcp/config-maintenance/confirm-remote-cleanup", func(w http.ResponseWriter, r *http.Request) {
+		sess, ok := sessionFromContext(r.Context())
+		if !ok || sess == nil {
+			writeConfigError(w, configstate.ErrMaintenanceForbidden)
+			return
+		}
+		if err := tenancy.RequireInstanceAdministrator(r.Context(), db); err != nil {
+			writeConfigError(w, err)
+			return
+		}
+		var in configstate.MaintenanceConfirmRequest
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF {
+			writeConfigError(w, configdraft.ErrInvalid)
+			return
+		}
+		out, err := maintenance.ConfirmRemoteCleanup(r.Context(), configApproverID(sess), in)
+		if err != nil {
+			writeConfigError(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		writeJSON(w, 200, out)
+	})
 	r.Get("/projects/{id}/config-revision", func(w http.ResponseWriter, r *http.Request) {
 		id := chi.URLParam(r, "id")
 		if err := tenancy.Check(r.Context(), db, "pipeline.read", "project", id); err != nil {

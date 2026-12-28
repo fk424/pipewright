@@ -138,27 +138,25 @@ func (s *service) stageReleaseOne(ctx context.Context, srv *target.Server, a run
 
 	// 1) 探测上一发布(readlink current);失败 / 无软链 → prev 为空(首次部署,无可回滚)。
 	st.prev = s.readCurrentRelease(execCtx, srv.ID, st.current)
-
 	// 2) 放置产物到发布目录。**制品库支撑的产物(Story 8-16)走「上传真字节」**;否则旧占位路径。
 	if isStoredArtifact(a) {
 		if failMsg, ok := s.stageStoredArtifact(ctx, srv, a, st, file); !ok {
 			return st, failMsg, false
 		}
-		return st, "", true
-	}
-
-	// 旧路径(向后兼容:无制品库的历史产物)——把 reference 串当占位写入(非真字节)。
-	payload := base64.StdEncoding.EncodeToString([]byte(a.Reference + "\n"))
-	placeCmds := [][]string{
-		{"mkdir", "-p", st.release},
-		{"sh", "-c", `printf '%s' "$1" | base64 -d > "$0"`, file, payload},
-	}
-	if a.Type == run.ArtifactJar {
-		// jar:放置后探测启动命令(目标无 java → 非零退出 → 该机 failed 人读)。
-		placeCmds = append(placeCmds, []string{"java", "-jar", file, "--version"})
-	}
-	if failMsg, ok := s.runStep(execCtx, srv.ID, placeCmds); !ok {
-		return st, failMsg, false
+	} else {
+		// 旧路径(向后兼容:无制品库的历史产物)——把 reference 串当占位写入(非真字节)。
+		payload := base64.StdEncoding.EncodeToString([]byte(a.Reference + "\n"))
+		placeCmds := [][]string{
+			{"mkdir", "-p", st.release},
+			{"sh", "-c", `printf '%s' "$1" | base64 -d > "$0"`, file, payload},
+		}
+		if a.Type == run.ArtifactJar {
+			// jar:放置后探测启动命令(目标无 java → 非零退出 → 该机 failed 人读)。
+			placeCmds = append(placeCmds, []string{"java", "-jar", file, "--version"})
+		}
+		if failMsg, ok := s.runStep(execCtx, srv.ID, placeCmds); !ok {
+			return st, failMsg, false
+		}
 	}
 	return st, "", true
 }

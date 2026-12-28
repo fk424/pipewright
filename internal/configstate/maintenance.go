@@ -62,6 +62,11 @@ type MaintenanceRecoverRequest struct {
 	ExpectedDigest string `json:"expectedDigest"`
 	EvidenceID     string `json:"evidenceId"`
 }
+type MaintenanceConfirmRequest struct {
+	ActivityID     string `json:"activityId"`
+	ExpectedDigest string `json:"expectedDigest"`
+	Confirmation   string `json:"confirmation"`
+}
 type MaintenanceRecovery struct {
 	ActivityID    string `json:"activityId"`
 	State         string `json:"state"`
@@ -238,5 +243,64 @@ func (s *MaintenanceService) Recover(ctx context.Context, adminID string, in Mai
 	}
 	p.retired = true
 	p.evidence = ""
+	return out, nil
+}
+
+// ConfirmRemoteCleanup closes an exceptional hold after an administrator has
+// independently verified that no owned remote resource remains.
+func (s *MaintenanceService) ConfirmRemoteCleanup(ctx context.Context, adminID string, in MaintenanceConfirmRequest) (*MaintenanceRecovery, error) {
+	if s.db == nil || in.ActivityID == "" || len(in.ExpectedDigest) != 64 || in.Confirmation != "RELEASE_REMOTE_CLEANUP" {
+		return nil, ErrEvidenceUnavailable
+	}
+	var out *MaintenanceRecovery
+	err := WithWriteTxContext(ctx, s.db, func(txctx context.Context, q DBTX) error {
+		if err := LockEpochs(txctx, q, s.db, EpochPolicy, EpochSecrets, EpochExecutor); err != nil {
+			return err
+		}
+		if err := s.authorize(txctx, q, adminID); err != nil {
+			return err
+		}
+		var pid string
+		if err := q.QueryRowContext(txctx, `SELECT project_id FROM project_activity WHERE activity_id=? AND released_at IS NULL`, in.ActivityID).Scan(&pid); err != nil {
+			return ErrConflict
+		}
+		if _, err := LockProject(txctx, q, s.db, pid); err != nil {
+			return err
+		}
+		i, err := maintenanceItem(txctx, q, in.ActivityID)
+		if err != nil {
+			return ErrConflict
+		}
+		epoch, err := ReadEpoch(txctx, q, EpochExecutor)
+		if err != nil {
+			return err
+		}
+		if i.Phase != "cleanup_unknown" || maintenanceDigest(i, epoch) != in.ExpectedDigest {
+			return ErrConflict
+		}
+		newOwner := uuid.NewString()
+		now := time.Now().UnixMilli()
+		res, err := q.ExecContext(txctx, `UPDATE project_activity SET owner_epoch=?,phase='released',released_at=?,heartbeat_at=? WHERE activity_id=? AND phase='cleanup_unknown' AND released_at IS NULL`, newOwner, now, now, i.ActivityID)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil || n != 1 {
+			return ErrConflict
+		}
+		if err := BumpEpoch(txctx, q, EpochExecutor); err != nil {
+			return err
+		}
+		detail, _ := json.Marshal(map[string]any{"activityId": i.ActivityID, "oldOwnerEpoch": i.OwnerEpoch, "newOwnerEpoch": newOwner, "beforeDigest": in.ExpectedDigest, "executorEpoch": epoch + 1, "reason": "administrator_confirmed_remote_cleanup"})
+		stamp := time.Now().UTC().Format(time.RFC3339Nano)
+		if _, err := q.ExecContext(txctx, `INSERT INTO audit_log(id,timestamp,actor,action,target_type,target_id,detail_json,ip,created_at) VALUES(?,?,?,?,?,?,?,?,?)`, uuid.NewString(), stamp, adminID, "config_activity_confirm_remote_cleanup", "project", i.ProjectID, string(detail), "", stamp); err != nil {
+			return err
+		}
+		out = &MaintenanceRecovery{ActivityID: i.ActivityID, State: "released", ExecutorEpoch: epoch + 1}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
 	return out, nil
 }

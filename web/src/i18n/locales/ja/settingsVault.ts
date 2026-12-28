@@ -58,6 +58,8 @@ export default {
   typeSshKey: 'SSH キー',
   typeSshPassword: 'SSH パスワード',
   typeRegistry: 'レジストリ',
+  typeDnsToken: 'DNS トークン',
+  typeGenericSecret: '汎用シークレット',
 
   maskTitle: 'マスク値（編集画面で平文を表示できます）',
   maskAria: 'マスク: {value}',

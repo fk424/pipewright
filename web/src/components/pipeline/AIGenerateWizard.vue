@@ -30,6 +30,7 @@ import { useProjectConfigCommit } from '../../composables/useProjectConfigRevisi
 import AppButton from '../ui/AppButton.vue'
 import AppBanner from '../ui/AppBanner.vue'
 import SkeletonBlock from '../ui/SkeletonBlock.vue'
+import { useEscapeKey } from '../../composables/useEscapeKey'
 
 // ─── Props / Emits ────────────────────────────────────────────────────────────
 
@@ -42,6 +43,8 @@ const emit = defineEmits<{
   close: []
   applied: [result: AIApplyResponse]
 }>()
+
+useEscapeKey(() => emit('close'))
 
 const { t } = useI18n()
 const initialRevision = props.baseRevision
@@ -252,7 +255,6 @@ const scope=useAuthorizedRequestScope({action:'pipeline.edit',resourceId:props.p
     aria-modal="true"
     role="dialog"
     :aria-label="t('pipelinePanels.wizDialogAria')"
-    @click.self="emit('close')"
   >
     <!-- ─── Panel ──────────────────────────────────────────────────────────── -->
     <div class="wiz-panel">

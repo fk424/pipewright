@@ -87,6 +87,41 @@ func TestResourcesRequireActualExitBeforeReadOnlyReconciliation(t *testing.T) {
 	})
 }
 
+func TestSuccessfulCleanupWithoutExternalEffectIsDrained(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
+		ctx := context.Background()
+		f := newFixture(t, st)
+		cleanup, ok := f.ex.ControlNode("stage", "cleanup")
+		if !ok {
+			t.Fatal("missing cleanup node")
+		}
+		if err := f.ex.Begin(ctx, cleanup); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.ex.Finish(ctx, cleanup, Outcome{
+			Status:          "success",
+			ExecutionMode:   "real",
+			ExternalOutcome: "none",
+			Complete:        true,
+			Reusable:        true,
+		}); err != nil {
+			t.Fatal(err)
+		}
+
+		var drained int
+		if err := f.db.QueryRow("SELECT resources_drained FROM run_retry_nodes WHERE attempt_id=? AND node_key=?", f.root, cleanup.Key).Scan(&drained); err != nil {
+			t.Fatal(err)
+		}
+		if drained != 1 {
+			t.Fatalf("successful cleanup without external effect was not drained: %d", drained)
+		}
+		ok, err := f.s.ResourcesDrained(ctx, f.root)
+		if err != nil || !ok {
+			t.Fatalf("resources remained blocked: drained=%v err=%v", ok, err)
+		}
+	})
+}
+
 func TestUnknownCreatorAndExternalTargetBlockDrainEvenWithoutBegunNode(t *testing.T) {
 	f := newFixture(t, storetest.OpenForDialect(t, store.SQLite))
 	ctx := context.Background()
@@ -178,6 +213,94 @@ func TestTargetReconcileUsesKnownPersistedExitAndNeverDispatches(t *testing.T) {
 		view, err := f.s.Context(ctx, id)
 		if err != nil || view.OutcomeUnknown {
 			t.Fatal(view, err)
+		}
+	})
+}
+
+func TestLegacyFailedNoEffectRemoteCleanupRepairsOnlyWhenLedgersClear(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
+		ctx := context.Background()
+		f := newFixture(t, st)
+		cleanup, ok := f.ex.ControlNode("stage", "cleanup")
+		if !ok {
+			t.Fatal("missing cleanup node")
+		}
+		if err := f.ex.Begin(ctx, cleanup); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.ex.Finish(ctx, cleanup, Outcome{
+			Status:          "failed",
+			ExecutionMode:   "real",
+			ExternalOutcome: "none",
+		}); err != nil {
+			t.Fatal(err)
+		}
+		drained, err := f.s.ResourcesDrained(ctx, f.root)
+		if err != nil || drained {
+			t.Fatalf("legacy failed cleanup unexpectedly drained: %v %v", drained, err)
+		}
+		report, err := f.s.Reconcile(ctx, f.root)
+		if err != nil || !report.Drained {
+			t.Fatalf("legacy cleanup not repaired: %+v %v", report, err)
+		}
+		var status string
+		var drainedFlag int
+		if err := f.db.QueryRow("SELECT status,resources_drained FROM run_retry_nodes WHERE attempt_id=? AND node_key=?", f.root, cleanup.Key).Scan(&status, &drainedFlag); err != nil {
+			t.Fatal(err)
+		}
+		if status != "success" || drainedFlag != 1 {
+			t.Fatalf("repaired node status=%q drained=%d", status, drainedFlag)
+		}
+		l, err := f.s.load(ctx, f.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		records, err := f.s.records(ctx, f.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		o, err := f.s.outcome(ctx, l, cleanup, records[cleanup.Key])
+		if err != nil || o.Status != "success" || o.ExternalOutcome != "verified" || o.ReasonCode != "resources_verified" {
+			t.Fatalf("repaired outcome=%+v err=%v", o, err)
+		}
+	})
+}
+
+func TestLegacyFailedNoEffectRemoteCleanupStaysHeldWithPendingTarget(t *testing.T) {
+	storetest.ForEachDialect(t, func(t *testing.T, st *store.Store) {
+		ctx := context.Background()
+		f := newFixture(t, st)
+		prepared, err := f.s.Prepare(ctx, f.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ex, _ := ExecutionFrom(prepared)
+		cleanup, _ := ex.ControlNode("stage", "cleanup")
+		if err := ex.Begin(prepared, cleanup); err != nil {
+			t.Fatal(err)
+		}
+		l, err := f.s.load(ctx, f.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		proof := TargetProof{Kind: "command", ConfigHash: "private", ConnectionFingerprint: "binding", RootID: l.root, NodeKey: f.nodes["b"].Key, AttemptID: f.root, ServerID: "server", ProcessOwner: "runtime-1"}
+		cipher, err := f.s.seal("target", l.root, "pending", proof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.db.Exec("INSERT INTO run_retry_external_targets(id,root_id,node_key,attempt_id,server_id,state,ciphertext,created_at,updated_at) VALUES('pending',?,?,?,?,'running',?,0,0)", l.root, f.nodes["b"].Key, f.root, "server", cipher); err != nil {
+			t.Fatal(err)
+		}
+		if err := ex.Finish(prepared, cleanup, Outcome{Status: "failed", ExecutionMode: "real", ExternalOutcome: "none"}); err != nil {
+			t.Fatal(err)
+		}
+		report, err := f.s.Reconcile(ctx, f.root)
+		if err != nil || report.Drained {
+			t.Fatalf("legacy cleanup repaired with pending target: %+v %v", report, err)
+		}
+		var drained int
+		if err := f.db.QueryRow("SELECT resources_drained FROM run_retry_nodes WHERE attempt_id=? AND node_key=?", f.root, cleanup.Key).Scan(&drained); err != nil || drained != 0 {
+			t.Fatalf("pending target cleanup drained=%d err=%v", drained, err)
 		}
 	})
 }

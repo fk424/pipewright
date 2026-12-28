@@ -34,15 +34,24 @@ async function open() {
   return w
 }
 
-it.each(['scrim', 'header', 'footer'])('closes the current container diagnosis via %s without another request', async control => {
+it.each(['header', 'footer'])('closes the current container diagnosis via %s without another request', async control => {
   const view = await open()
   expect(view.text()).toContain('A scoped finding')
   await view.get('.modal').trigger('click')
   expect(view.emitted('close')).toBeUndefined()
   const selectors: Record<string, string> = {
-    scrim: '.modal-scrim', header: '.modal__close', footer: '.modal__foot .btn--primary',
+    header: '.modal__close', footer: '.modal__foot .btn--primary',
   }
   await view.get(selectors[control]!).trigger('click')
   expect(view.emitted('close')).toEqual([[]])
+  expect(diagnoseContainer).toHaveBeenCalledOnce()
+})
+
+it('keeps the current container diagnosis open when clicking its scrim', async () => {
+  const view = await open()
+  await view.get('.modal').trigger('click')
+  expect(view.emitted('close')).toBeUndefined()
+  await view.get('.modal-scrim').trigger('click')
+  expect(view.emitted('close')).toBeUndefined()
   expect(diagnoseContainer).toHaveBeenCalledOnce()
 })

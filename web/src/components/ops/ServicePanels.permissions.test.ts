@@ -23,17 +23,26 @@ it('closes live stream and rejects queued callbacks on revocation',async()=>{con
 it('preserves single administrator service operations with tenancy disabled',async()=>{useSessionStore().setUser({username:'admin',userId:'admin',multiTenant:false,instanceAdmin:true});m.action.mockResolvedValue({ok:true,output:'legacy',error:''});w=mount(Ops,{props:{serverId:'s1'}});await settle();await w.get('input').setValue('app');await w.get('.ops-btn--ok').trigger('click');await settle();expect(m.action.mock.calls[0]![2].headers).toBeUndefined();expect(w.text()).toContain('legacy')})
 
 
-it('dismisses a pending service mutation through either cancel control without dispatching', async () => {
+it('dismisses a pending service mutation through the cancel control without dispatching', async () => {
   w = mount(Ops, { props: { serverId: 's1' } })
   await settle()
   await w.get('input').setValue('app')
-  for (const dismiss of ['.ops-confirm-actions button:first-child', '.ops-confirm-backdrop']) {
-    await w.get('.ops-btn--warn').trigger('click')
-    expect(w.find('.ops-confirm').exists()).toBe(true)
-    await w.get(dismiss).trigger('click')
-    expect(w.find('.ops-confirm').exists()).toBe(false)
-    expect(m.action).not.toHaveBeenCalled()
-  }
+  await w.get('.ops-btn--warn').trigger('click')
+  expect(w.find('.ops-confirm').exists()).toBe(true)
+  await w.get('.ops-confirm-actions button:first-child').trigger('click')
+  expect(w.find('.ops-confirm').exists()).toBe(false)
+  expect(m.action).not.toHaveBeenCalled()
+})
+
+it('keeps a pending service mutation confirmation open when clicking its backdrop', async () => {
+  w = mount(Ops, { props: { serverId: 's1' } })
+  await settle()
+  await w.get('input').setValue('app')
+  await w.get('.ops-btn--warn').trigger('click')
+  expect(w.find('.ops-confirm').exists()).toBe(true)
+  await w.get('.ops-confirm-backdrop').trigger('click')
+  expect(w.find('.ops-confirm').exists()).toBe(true)
+  expect(m.action).not.toHaveBeenCalled()
 })
 
 

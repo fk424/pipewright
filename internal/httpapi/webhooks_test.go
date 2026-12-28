@@ -148,6 +148,20 @@ func TestManualEnvironmentSelectionAndLegacyParameter(t *testing.T) {
 }
 
 // TestManualTriggerCreatesAndAdvancesToSuccess 验证手动触发 → 201 → worker 推进到 success。
+func TestNormalizeRunParamsAllowsNamespaceLikeKeys(t *testing.T) {
+	got, err := normalizeRunParams(map[string]string{
+		" PW_MYTEST ":       "a",
+		"PIPEWRIGHT_RUN_ID": "b",
+		"SECRET_TOKEN":      "c",
+	})
+	if err != nil {
+		t.Fatalf("normalizeRunParams: %v", err)
+	}
+	if got["PW_MYTEST"] != "a" || got["PIPEWRIGHT_RUN_ID"] != "b" || got["SECRET_TOKEN"] != "c" {
+		t.Fatalf("normalized params = %v", got)
+	}
+}
+
 func TestManualTriggerCreatesAndAdvancesToSuccess(t *testing.T) {
 	srv, client, csrf, projID, _, _, _ := setupWebhookServer(t)
 

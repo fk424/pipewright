@@ -21,6 +21,7 @@ import {
 } from '../../api/containers'
 import { HttpError } from '../../api/http'
 import { useToast } from '../../composables/useToast'
+import { useEscapeKey } from '../../composables/useEscapeKey'
 import { useConfirm } from '../../composables/useConfirm'
 import AppButton from '../ui/AppButton.vue'
 
@@ -30,6 +31,8 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{ (e: 'close'): void }>()
+
+useEscapeKey(() => emit('close'))
 
 const { t } = useI18n()
 const toast = useToast()
@@ -129,7 +132,7 @@ onMounted(()=>void loadDf())
 </script>
 
 <template>
-  <div class="scrim" @click.self="emit('close')">
+  <div class="scrim">
     <div class="modal" role="dialog" aria-modal="true" :aria-label="t('opsContainer.prune.dialogAria')">
       <header class="head">
         <div>

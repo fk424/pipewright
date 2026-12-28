@@ -365,7 +365,7 @@ func (s *Service) patch(d *document, ops []Operation, g guard) (*document, []Dif
 			if e != nil {
 				return nil, nil, e
 			}
-			if e = build.CheckConfigJobEdit(before, after, d.settings.Build.Cache, o.Type); e != nil {
+			if e = build.CheckConfigJobEdit(before, after, d.settings.Build.Cache, d.settings.Build.DefaultImage, o.Type); e != nil {
 				if e == build.ErrConfigUnsupportedField {
 					return nil, nil, ErrUnsupported
 				}
@@ -425,7 +425,7 @@ func (s *Service) patch(d *document, ops []Operation, g guard) (*document, []Dif
 		if e != nil {
 			return nil, nil, e
 		}
-		if e = build.CheckConfigJobEdit(old, now, d.settings.Build.Cache, o.Type); e != nil {
+		if e = build.CheckConfigJobEdit(old, now, d.settings.Build.Cache, d.settings.Build.DefaultImage, o.Type); e != nil {
 			return nil, nil, ErrTemplate
 		}
 	}

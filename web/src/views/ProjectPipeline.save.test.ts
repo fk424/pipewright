@@ -191,7 +191,7 @@ beforeEach(() => {
   storedPipeline = { stages: [], yaml: '', status: 'draft', updatedAt: 'initial' }
   storedSettings = {
     build: {
-      model: 'dockerfile', dockerfilePath: 'Dockerfile',
+      model: 'dockerfile', dockerfilePath: 'Dockerfile', defaultImage: 'alpine:3.20',
       toolchain: { language: '', version: '' }, artifactType: 'image',
       vars: [], cache: { enabled: false, paths: [] },
     },
@@ -567,6 +567,14 @@ describe('ProjectPipeline draft save scope (#190/#193)', () => {
     expect((wrapper!.find('input.env-name').element as HTMLInputElement).value).toBe('acceptance-test')
     expect(http.put).toHaveBeenCalledTimes(4)
     expect(isGuarded()).toBe(false)
+  })
+
+  it('saves the project default execution image from the vars tab', async () => {
+    await render('vars')
+    await wrapper!.find('input[aria-label="默认执行镜像"]').setValue(' node:20 ')
+    await flushPromises()
+    await clickSave()
+    expect(storedSettings.build.defaultImage).toBe('node:20')
   })
 
   it('preserves live rows and focus while echoing edits and switching tabs', async () => {

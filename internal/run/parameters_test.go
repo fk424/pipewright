@@ -79,6 +79,24 @@ func TestParameterServiceSaveValidation(t *testing.T) {
 	}
 }
 
+func TestParameterServiceAllowsNamespaceLikeKeys(t *testing.T) {
+	db := testDB(t)
+	svc := NewParameterService(db)
+	projID := seedProject(t, db)
+	defs := []ParamDef{
+		{Key: "PW_MYTEST", Type: ParamTypeString, Default: "x"},
+		{Key: "PIPEWRIGHT_RUN_ID", Type: ParamTypeString, Default: "x"},
+		{Key: "SECRET_TOKEN", Type: ParamTypeString, Default: "x"},
+	}
+	got, err := svc.Save(context.Background(), projID, defs)
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if len(got.Defs) != len(defs) {
+		t.Fatalf("saved defs = %v, want %d entries", got.Defs, len(defs))
+	}
+}
+
 func TestParameterServiceSaveProjectNotFound(t *testing.T) {
 	db := testDB(t)
 	svc := NewParameterService(db)

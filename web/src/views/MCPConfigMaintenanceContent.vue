@@ -6,7 +6,7 @@ import {useIdentityRequestScope} from '../composables/useAuthorizedRequestScope'
 import AppButton from '../components/ui/AppButton.vue'
 import MCPConfigOperationPanel from '../components/mcp/MCPConfigOperationPanel.vue'
 import '../styles/settings-surface.css'
-import { getMCPConfigMaintenance, recoverMCPConfigActivity, type MCPConfigActivity, type MCPConfigMaintenance } from '../api/mcpMaintenance'
+import { confirmMCPRemoteCleanup, getMCPConfigMaintenance, recoverMCPConfigActivity, type MCPConfigActivity, type MCPConfigMaintenance } from '../api/mcpMaintenance'
 
 const { t } = useI18n()
 const manage=usePermission({action:'system.manage',resourceId:'instance'})
@@ -56,6 +56,21 @@ async function recover(item: MCPConfigActivity): Promise<void> {
   } finally { if (alive && ticket === generation) recovering.value = '' }
   if (succeeded && alive && ticket === generation) await load()
 }
+async function confirmRemoteCleanup(item: MCPConfigActivity): Promise<void> {
+  if (!alive || !scope.active() || !manage.allowed.value || recovering.value || loading.value || !data.value?.items.includes(item) || item.phase !== 'cleanup_unknown') return
+  if (!window.confirm(t('mcpConfig.confirmRemoteCleanupPrompt'))) return
+  const ticket = generation
+  recovering.value = item.activityId
+  error.value = ''
+  let succeeded = false
+  try {
+    await scope.run(() => confirmMCPRemoteCleanup({ activityId: item.activityId, expectedDigest: item.digest, confirmation: 'RELEASE_REMOTE_CLEANUP' }, { ...scope.requestOptions, signal: controller?.signal }))
+    succeeded = true
+  } catch {
+    if (alive && ticket === generation) { refreshRequired.value = true; error.value = t('mcpConfig.maintenanceRecoverFailed') }
+  } finally { if (alive && ticket === generation) recovering.value = '' }
+  if (succeeded && alive && ticket === generation) await load()
+}
 const scope=useIdentityRequestScope(()=>{alive=false;generation++;controller?.abort();data.value=null;error.value='';recovering.value='';loading.value=false})
 watch(manage.allowed,allowed=>{if(allowed)void load();else{generation++;controller?.abort();data.value=null;recovering.value='';loading.value=false;error.value=''}},{immediate:true})
 onBeforeUnmount(() => { alive = false; generation++; controller?.abort() })
@@ -81,7 +96,8 @@ onBeforeUnmount(() => { alive = false; generation++; controller?.abort() })
         <p v-if="canRecover(item)" class="maintenance-evidence">{{ t('mcpConfig.maintenanceEvidence') }}</p>
         <p v-else class="maintenance-warning">{{ t(item.reason === 'evidence_unavailable' ? 'mcpConfig.maintenanceUnavailable' : 'mcpConfig.maintenanceBlocked') }}</p>
         </details>
-        <AppButton v-if="canRecover(item)" :loading="recovering === item.activityId" :disabled="loading || !!recovering" @click="recover(item)">{{ t('mcpConfig.recoverActivity') }}</AppButton>
+         <AppButton v-if="canRecover(item)" :loading="recovering === item.activityId" :disabled="loading || !!recovering" @click="recover(item)">{{ t('mcpConfig.recoverActivity') }}</AppButton>
+         <AppButton v-if="!canRecover(item) && item.phase === 'cleanup_unknown'" :loading="recovering === item.activityId" :disabled="loading || !!recovering" @click="confirmRemoteCleanup(item)">{{ t('mcpConfig.confirmRemoteCleanup') }}</AppButton>
       </article>
     </template>
   </main>

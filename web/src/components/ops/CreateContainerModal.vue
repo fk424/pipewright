@@ -14,6 +14,7 @@ import { suggestCommand } from '../../api/aiOps'
 import { parseDockerRun } from '../../lib/dockerRun'
 import { HttpError } from '../../api/http'
 import { useToast } from '../../composables/useToast'
+import { useEscapeKey } from '../../composables/useEscapeKey'
 
 interface ServerOption {
   id: string
@@ -77,6 +78,7 @@ function dismiss() {
   resetPending()
   emit('close')
 }
+useEscapeKey(dismiss)
 async function aiGenerate(): Promise<void> {
   const nl = aiNl.value.trim()
   if (!nl || aiBusy.value || !canGenerate()) return
@@ -183,7 +185,7 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-  <div class="modal-scrim" @click.self="dismiss">
+  <div class="modal-scrim">
     <div class="modal" role="dialog" :aria-label="t('opsContainer.create.title')">
       <header class="modal__head">
         <h3 class="modal__title">{{ t('opsContainer.create.title') }}</h3>

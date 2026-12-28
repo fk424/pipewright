@@ -103,7 +103,7 @@ func TestScriptEntrypointFailureDoesNotChangePolicyOrImplicitlyRetry(t *testing.
 			if len(calls) != 1 {
 				t.Fatal("implicit fallback execution", len(calls))
 			}
-			assertEntrypointInvocation(t, calls[0], step.Image, true, []string{"sh", "-c", "set -e\necho once"})
+			assertEntrypointInvocation(t, calls[0], step.Image, true, []string{"sh", "-c", containerScriptTraceWrapper([]string{"echo once"})})
 		})
 	}
 }

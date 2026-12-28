@@ -76,7 +76,7 @@ export default {
   envServerUnavailable: "無法存取或已刪除",
   envEnvVars: '環境變數',
   envVarKeyAria: '變數鍵',
-  envEnvVarsHint: "用於建置/指令碼，覆蓋同名專案變數；節點 env 優先。不注入遠端 Docker 執行環境。",
+  envEnvVarsHint: "使用無前綴的一般環境變數名稱，同時保留原有 PW_PROJ_VAR_*、PW_ENV_VAR_*、PW_PARAM_* 相容別名；環境/憑據變數覆蓋同名專案變數，節點 env（含 script.env）優先。憑證庫參照在執行時解析。",
   envRegistryCredUnavailable: "{id}（無法使用）",
   envRegistryCredWarning: "映像倉庫憑證無法存取、已刪除或類型不符。引用已保留。",
   envVaultCredAria: '保險庫憑證',
@@ -105,6 +105,9 @@ export default {
   // ─── VarsCacheTab ──────────────────────────────────────────────
   vcBuildVars: "專案變數（建置/指令碼）",
   vcBuildVarsSub: "專案預設變數；所選環境覆蓋同名值，節點 env 優先。密鑰透過保險庫引用。",
+  vcDefaultImage: "專案預設執行映像",
+  vcDefaultImageSub: "腳本節點未指定映像時，在該映像的容器中執行；節點明確指定的映像優先。",
+  vcDefaultImageAria: "預設執行映像",
   vcColKey: '鍵',
   vcColValueRef: '值 / 引用',
   vcColSource: '來源',

@@ -32,7 +32,7 @@ func (d *shellDriver) reconcileCopiedWorkspaces(onLine func(string, string)) {
 	func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 		defer cancel()
-		out, _, code, err := d.cmdr.Run(ctx, d.bin, []string{"ps", "-aq", "--filter", "label=" + copiedWorkspaceLabel, "--filter", "status=created", "--filter", "status=exited"}, "")
+		out, _, code, err := d.command().Run(ctx, d.bin, []string{"ps", "-aq", "--filter", "label=" + copiedWorkspaceLabel, "--filter", "status=created", "--filter", "status=exited"}, "")
 		if err != nil || code != 0 {
 			return
 		}
@@ -43,7 +43,7 @@ func (d *shellDriver) reconcileCopiedWorkspaces(onLine func(string, string)) {
 			if !dockerContainerID.MatchString(id) {
 				continue
 			}
-			out, _, code, err = d.cmdr.Run(ctx, d.bin, []string{"inspect", "--format", `{"Status":{{json .State.Status}},"FinishedAt":{{json .State.FinishedAt}},"Created":{{json .Created}}}`, id}, "")
+			out, _, code, err = d.command().Run(ctx, d.bin, []string{"inspect", "--format", `{"Status":{{json .State.Status}},"FinishedAt":{{json .State.FinishedAt}},"Created":{{json .Created}}}`, id}, "")
 			var state struct{ Status, FinishedAt, Created string }
 			if err != nil || code != 0 || json.Unmarshal([]byte(out), &state) != nil || (state.Status != "exited" && state.Status != "created") {
 				continue
@@ -56,7 +56,7 @@ func (d *shellDriver) reconcileCopiedWorkspaces(onLine func(string, string)) {
 			if err != nil || finished.IsZero() || time.Since(finished) < 24*time.Hour {
 				continue
 			}
-			_, _, code, err = d.cmdr.Run(ctx, d.bin, []string{"rm", "-v", id}, "")
+			_, _, code, err = d.command().Run(ctx, d.bin, []string{"rm", "-v", id}, "")
 			if (err != nil || code != 0) && onLine != nil {
 				onLine("stderr", "build: stale workspace cleanup failed")
 			}
@@ -104,9 +104,9 @@ func (d *shellDriver) runCopiedWorkspace(ctx context.Context, image, hostDir, wo
 			display = append(display, flag.key, value)
 		}
 	}
-	for _, value := range env {
-		args = append(args, "-e", value)
-		display = append(display, "-e", maskKV(value))
+	args, display, envCleanup := d.appendContainerEnv(ctx, args, display, env)
+	if envCleanup != nil {
+		defer envCleanup()
 	}
 	if opts.ClearEntrypoint {
 		args = append(args, "--entrypoint=")
@@ -115,7 +115,9 @@ func (d *shellDriver) runCopiedWorkspace(ctx context.Context, image, hostDir, wo
 	args = append(args, image)
 	args = append(args, cmd...)
 	display = append(display, image)
-	display = append(display, cmd...)
+	for _, arg := range cmd {
+		display = append(display, displayArg(arg))
+	}
 	// Removal also runs after cancellation; only this random per-job name is targeted.
 	defer func() {
 		// Keep the immutable execution/node ownership so StopService can commit
@@ -136,7 +138,7 @@ func (d *shellDriver) runCopiedWorkspace(ctx context.Context, image, hostDir, wo
 			return
 		}
 		for attempt := 0; attempt < 2; attempt++ {
-			_, _, code, err := d.cmdr.Run(cleanup, d.bin, []string{"rm", "-f", "-v", name}, "")
+			_, _, code, err := d.command().Run(cleanup, d.bin, []string{"rm", "-f", "-v", name}, "")
 			if err == nil && code == 0 {
 				return
 			}
@@ -152,7 +154,7 @@ func (d *shellDriver) runCopiedWorkspace(ctx context.Context, image, hostDir, wo
 		}
 	}()
 	emitCmd(onLine, d.bin, display)
-	if code, err := d.cmdr.Stream(ctx, d.bin, args, "", onLine); err != nil || code != 0 {
+	if code, err := d.command().Stream(ctx, d.bin, args, "", onLine); err != nil || code != 0 {
 		if captured {
 			d.serviceCreateFailed(context.WithoutCancel(ctx), name, err, code)
 		}
@@ -174,18 +176,18 @@ func (d *shellDriver) runCopiedWorkspace(ctx context.Context, image, hostDir, wo
 	}
 	copyArgs := []string{"cp", "-a", filepath.Clean(hostDir) + string(filepath.Separator) + ".", name + ":" + mount}
 	emitCmd(onLine, d.bin, copyArgs)
-	if code, err := d.cmdr.Stream(ctx, d.bin, copyArgs, "", onLine); err != nil || code != 0 {
+	if code, err := d.command().Stream(ctx, d.bin, copyArgs, "", onLine); err != nil || code != 0 {
 		if ctx.Err() != nil {
 			return -1, ctx.Err()
 		}
 		return code, err
 	}
 	emitCmd(onLine, d.bin, []string{"start", "-a", name})
-	startCode, startErr := d.cmdr.Stream(ctx, d.bin, []string{"start", "-a", name}, "", onLine)
+	startCode, startErr := d.command().Stream(ctx, d.bin, []string{"start", "-a", name}, "", onLine)
 	if err := ctx.Err(); err != nil {
 		return -1, err
 	}
-	stateJSON, _, inspectCode, inspectErr := d.cmdr.Run(ctx, d.bin, []string{"inspect", "--format", "{{json .State}}", name}, "")
+	stateJSON, _, inspectCode, inspectErr := d.command().Run(ctx, d.bin, []string{"inspect", "--format", "{{json .State}}", name}, "")
 	if err := ctx.Err(); err != nil {
 		return -1, err
 	}
@@ -206,7 +208,7 @@ func (d *shellDriver) runCopiedWorkspace(ctx context.Context, image, hostDir, wo
 	defer os.RemoveAll(staging)
 	copyArgs = []string{"cp", "-a", name + ":" + mount + "/.", staging}
 	emitCmd(onLine, d.bin, copyArgs)
-	if code, err := d.cmdr.Stream(ctx, d.bin, copyArgs, "", onLine); err != nil || code != 0 {
+	if code, err := d.command().Stream(ctx, d.bin, copyArgs, "", onLine); err != nil || code != 0 {
 		if ctx.Err() != nil {
 			return -1, ctx.Err()
 		}

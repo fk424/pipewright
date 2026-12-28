@@ -76,7 +76,7 @@ export default {
   envServerUnavailable: "无法访问或已删除",
   envEnvVars: '环境变量',
   envVarKeyAria: '变量键',
-  envEnvVarsHint: "用于构建/脚本，覆盖同名项目变量；节点 env 优先。不注入远端 Docker 运行时。",
+  envEnvVarsHint: "使用无前缀的普通环境变量名，同时保留原有 PW_PROJ_VAR_*、PW_ENV_VAR_*、PW_PARAM_* 兼容别名；环境/凭据变量覆盖同名项目变量，节点 env（含 script.env）优先。凭据库引用在执行时解析。",
   envRegistryCredUnavailable: "{id}（不可用）",
   envRegistryCredWarning: "仓库凭据无法访问、已删除或类型不匹配。引用已保留。",
   envVaultCredAria: '保险库凭据',
@@ -105,6 +105,9 @@ export default {
   // ─── VarsCacheTab ──────────────────────────────────────────────
   vcBuildVars: "项目变量（构建/脚本）",
   vcBuildVarsSub: "项目默认变量；所选环境覆盖同名值，节点 env 优先。密钥通过保险库引用。",
+  vcDefaultImage: "项目默认执行镜像",
+  vcDefaultImageSub: "脚本节点未指定镜像时，在该镜像的容器中执行；节点显式镜像优先。",
+  vcDefaultImageAria: "默认执行镜像",
   vcColKey: '键',
   vcColValueRef: '值 / 引用',
   vcColSource: '来源',

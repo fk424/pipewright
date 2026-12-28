@@ -22,6 +22,7 @@ import { useToast } from '../../composables/useToast'
 
 import PermissionGate from '../PermissionGate.vue'
 import { useIdentityRequestScope } from '../../composables/useAuthorizedRequestScope'
+import { useEscapeKey } from '../../composables/useEscapeKey'
 import { usePermission, usePermissions } from '../../composables/usePermission'
 import { usePermissionStore } from '../../stores/permissions'
 import { useSessionStore } from '../../stores/session'
@@ -139,6 +140,9 @@ function closeModal(): void {
   result.value = null
 }
 
+useEscapeKey(closeModal)
+
+
 async function allocate(): Promise<void> {
   if (!canAllocate.value) return
   const selected = providerId.value
@@ -191,8 +195,6 @@ async function allocate(): Promise<void> {
       role="dialog"
       :aria-label="t('reverseProxy.sub.title')"
       aria-modal="true"
-      @keydown.esc="closeModal"
-      @click.self="closeModal"
     >
       <div class="modal" :class="{ 'modal--success': result }">
         <button class="modal-close" :aria-label="t('reverseProxy.sub.cancel')" :disabled="allocating" @click="closeModal">

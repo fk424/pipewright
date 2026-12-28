@@ -69,6 +69,9 @@ const (
 // defaultDockerfilePath 是模型 A 的默认 Dockerfile 路径。
 const defaultDockerfilePath = "Dockerfile"
 
+// DefaultExecutionImage 是项目未指定默认执行镜像时的平台兜底镜像。
+const DefaultExecutionImage = "alpine:3.20"
+
 // 领域错误。错误体不含任何明文 secret。
 var (
 	// ErrInvalidBuild 表示构建配置校验失败(model / artifactType 枚举非法等)。
@@ -108,18 +111,34 @@ type Cache struct {
 	Paths   []string `json:"paths"`
 }
 
-// BuildConfig 是构建配置(模型 A/B、产物类型、构建变量、依赖缓存)。
+// BuildConfig 是构建配置(模型 A/B、产物类型、构建变量、依赖缓存、默认执行镜像)。
 type BuildConfig struct {
 	Model          string `json:"model"`
 	DockerfilePath string `json:"dockerfilePath"`
 	// Context 是 docker build 的构建上下文目录(相对仓库根;空=仓库根)。monorepo 子目录
 	// Dockerfile(如 backend/Dockerfile 内 `COPY target/x.jar`,相对 backend/)必须把 context
 	// 设为该子目录,否则 docker 在仓库根找不到 COPY 源。空时与历史一致(context=仓库根)。
-	Context      string     `json:"context"`
+	Context string `json:"context"`
+	// DefaultImage 是项目默认执行镜像:脚本节点/步骤未指定镜像时在它的容器内执行。
+	DefaultImage string     `json:"defaultImage"`
 	Toolchain    Toolchain  `json:"toolchain"`
 	ArtifactType string     `json:"artifactType"`
 	Vars         []BuildVar `json:"vars"`
 	Cache        Cache      `json:"cache"`
+}
+
+// EffectiveScriptImage 解析脚本执行镜像:步骤显式镜像优先,其次项目默认执行镜像,
+// 最后回退到平台默认镜像。任何情况下脚本都只会在容器内执行。
+func EffectiveScriptImage(image string, settings *Settings) string {
+	if img := strings.TrimSpace(image); img != "" {
+		return img
+	}
+	if settings != nil {
+		if img := strings.TrimSpace(settings.Build.DefaultImage); img != "" {
+			return img
+		}
+	}
+	return DefaultExecutionImage
 }
 
 // ImageRegistry 是外部镜像仓库绑定(FR-7 声明侧)。CredentialID 引用保险库凭据;
@@ -214,6 +233,10 @@ type settingsService struct {
 	db    *sql.DB
 	vault vault.Vault
 }
+
+// ActivityDB is used by the HTTP layer to explain a configuration write block.
+// It exposes the database handle, never configuration or secret values.
+func (s *settingsService) ActivityDB() *sql.DB { return s.db }
 
 // NewSettingsService 构造 SettingsService。
 //   - db:经参数化 SQL 触库。
@@ -422,6 +445,7 @@ func (s *settingsService) loadStored(ctx context.Context, projectID string) (*Se
 func DefaultSettings() *Settings {
 	return &Settings{Build: BuildConfig{
 		Model: BuildModelDockerfile, DockerfilePath: defaultDockerfilePath,
+		DefaultImage: DefaultExecutionImage,
 		ArtifactType: ArtifactImage, Vars: []BuildVar{}, Cache: Cache{Paths: []string{}},
 	}, Environments: []Environment{}, Steps: []PipelineStep{}}
 }
@@ -500,6 +524,11 @@ func (s *settingsService) normalizeBuild(in BuildConfig) (BuildConfig, error) {
 		dockerfilePath = defaultDockerfilePath
 	}
 
+	defaultImage := strings.TrimSpace(in.DefaultImage)
+	if defaultImage == "" {
+		defaultImage = DefaultExecutionImage
+	}
+
 	vars, err := s.normalizeVars(in.Vars)
 	if err != nil {
 		return BuildConfig{}, err
@@ -516,6 +545,7 @@ func (s *settingsService) normalizeBuild(in BuildConfig) (BuildConfig, error) {
 	return BuildConfig{
 		Model:          model,
 		DockerfilePath: dockerfilePath,
+		DefaultImage:   defaultImage,
 		Toolchain: Toolchain{
 			Language: strings.TrimSpace(in.Toolchain.Language),
 			Version:  strings.TrimSpace(in.Toolchain.Version),
@@ -573,7 +603,7 @@ func (s *settingsService) normalizeEnvironments(in []Environment) ([]Environment
 // normalizeSteps 校验并规范化自定义脚本步骤列表(Epic 8 · Story 8-1)。
 //   - name 非空(去空白后);id 缺省补 uuid。
 //   - type 缺省 "script";仅支持 "script"(其它 → ErrInvalidStep)。
-//   - script 类型:image 必填(去空白后非空);commands 至少一条非空(逐条 trim,空行剔除)。
+//   - script 类型:image 可留空(执行时使用项目默认执行镜像);commands 至少一条非空。
 //   - env 复用 normalizeVars(key 非空不重复;secret 经保险库校验存在,只留 credentialId 引用)。
 //   - workDir trim(空=工作区根)。
 func (s *settingsService) normalizeSteps(in []PipelineStep) ([]PipelineStep, error) {
@@ -595,10 +625,8 @@ func (s *settingsService) normalizeSteps(in []PipelineStep) ([]PipelineStep, err
 			return nil, fmt.Errorf("%w: unsupported step type %q", ErrInvalidStep, st.Type)
 		}
 
+		// 镜像留空表示使用项目默认执行镜像;非空则显式指定该步骤的容器镜像。
 		image := strings.TrimSpace(st.Image)
-		if image == "" {
-			return nil, fmt.Errorf("%w: script step %q requires an image", ErrInvalidStep, name)
-		}
 
 		cmds := make([]string, 0, len(st.Commands))
 		for _, c := range st.Commands {
@@ -810,6 +838,7 @@ type storedVar struct {
 type storedBuild struct {
 	Model          string      `json:"model"`
 	DockerfilePath string      `json:"dockerfilePath"`
+	DefaultImage   string      `json:"defaultImage"`
 	Toolchain      Toolchain   `json:"toolchain"`
 	ArtifactType   string      `json:"artifactType"`
 	Vars           []storedVar `json:"vars"`
@@ -865,6 +894,7 @@ func toStoredBuild(b BuildConfig) storedBuild {
 	return storedBuild{
 		Model:          b.Model,
 		DockerfilePath: b.DockerfilePath,
+		DefaultImage:   b.DefaultImage,
 		Toolchain:      b.Toolchain,
 		ArtifactType:   b.ArtifactType,
 		Vars:           toStoredVars(b.Vars),
@@ -920,6 +950,11 @@ func toStoredSteps(in []PipelineStep) []storedStep {
 
 // normalizeSettingsShape 保证从库回读的切片非 nil(JSON 输出 [] 而非 null)。
 func normalizeSettingsShape(st *Settings) {
+	if strings.TrimSpace(st.Build.DefaultImage) == "" {
+		st.Build.DefaultImage = DefaultExecutionImage
+	} else {
+		st.Build.DefaultImage = strings.TrimSpace(st.Build.DefaultImage)
+	}
 	if st.Build.Vars == nil {
 		st.Build.Vars = []BuildVar{}
 	}

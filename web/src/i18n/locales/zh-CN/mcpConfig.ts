@@ -25,6 +25,8 @@ export default {
   "maintenanceUnavailable": "缺少本进程可核验的退出证据。请保持停写并确认旧控制进程已退出；其他实例或外部交接状态仍不可验证。此处不能强制释放。",
   "maintenanceBlocked": "当前没有经核验的恢复证据。请按维护流程处理活动后刷新。",
   "recoverActivity": "回收已退出的持有记录",
+  "confirmRemoteCleanup": "确认远端已清理并释放",
+  "confirmRemoteCleanupPrompt": "请先确认对应目标上的远端资源已经清理完成。确认后将释放这条配置阻塞记录，且不会重新执行流水线。确定继续吗？",
   "activityPhases": {
     "queued": "排队中",
     "executing": "执行中",

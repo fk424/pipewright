@@ -154,6 +154,16 @@ func (s *service) updateRunActivity(runID, phase string, release bool) {
 			return err
 		}
 		if release {
+			// A previous cleanup callback may have exhausted its bounded retries.
+			// Do not let the final reader release the project hold without a
+			// durable cleanup proof; the reconciliation path must clear it.
+			var currentPhase string
+			if err := q.QueryRowContext(txctx, `SELECT phase FROM project_activity WHERE activity_id=? AND owner_epoch=?`, runID, s.activityOwner).Scan(&currentPhase); err != nil {
+				return err
+			}
+			if currentPhase == "cleanup_unknown" {
+				return nil
+			}
 			if rr, ok := s.retryRuntime.(interface {
 				MarkReaderExit(context.Context, string, string, string) error
 			}); ok {

@@ -44,6 +44,7 @@ interface VarRow extends BuildVar {
 
 const model = ref<BuildModel>(props.build.model)
 const dockerfilePath = ref(props.build.dockerfilePath || 'Dockerfile')
+const defaultImage = ref(props.build.defaultImage || '')
 const language = ref(props.build.toolchain.language)
 const version = ref(props.build.toolchain.version)
 const artifactType = ref<ArtifactType>(props.build.artifactType)
@@ -58,6 +59,7 @@ watch(
     if (buildKey(b) === buildKey(composed.value)) return
     model.value = b.model
     dockerfilePath.value = b.dockerfilePath || 'Dockerfile'
+    defaultImage.value = b.defaultImage || ''
     language.value = b.toolchain.language
     version.value = b.toolchain.version
     artifactType.value = b.artifactType
@@ -72,6 +74,7 @@ watch(
 const composed = computed<BuildConfig>(() => ({
   model: model.value,
   dockerfilePath: dockerfilePath.value.trim() || 'Dockerfile',
+  defaultImage: defaultImage.value.trim(),
   toolchain: { language: language.value.trim(), version: version.value.trim() },
   artifactType: artifactType.value,
   vars: vars.value.map(({ _key, ...v }) => {
@@ -93,6 +96,7 @@ function buildKey(b: BuildConfig): string {
   return JSON.stringify({
     model: b.model,
     dockerfilePath: (b.dockerfilePath || 'Dockerfile').trim() || 'Dockerfile',
+    defaultImage: (b.defaultImage ?? '').trim(),
     language: (b.toolchain?.language ?? '').trim(),
     version: (b.toolchain?.version ?? '').trim(),
     artifactType: b.artifactType,
@@ -165,6 +169,30 @@ function maskFor(row: VarRow): string {
 <template>
   <div class="vars-root">
     <!-- 构建模型 / 产物类型已移到画布 build_image 节点(job.config),此处不再重复设置。 -->
+
+    <!-- ─── Default execution image ─────────────────────────────────────────── -->
+    <section class="card">
+      <header class="card-head">
+        <span class="card-ic" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9h10M7 13h6M7 17h4"/></svg>
+        </span>
+        {{ t('pipelinePanels.vcDefaultImage') }}
+        <span class="card-sub">{{ t('pipelinePanels.vcDefaultImageSub') }}</span>
+      </header>
+
+      <div class="default-image">
+        <label class="md-label" for="default-image">{{ t('pipelinePanels.vcDefaultImage') }}</label>
+        <input
+          id="default-image"
+          v-model="defaultImage"
+          class="md-input mono"
+          type="text"
+          placeholder="alpine:3.20"
+          :aria-label="t('pipelinePanels.vcDefaultImageAria')"
+          :disabled="disabled"
+        >
+      </div>
+    </section>
 
     <!-- ─── Build variables ─────────────────────────────────────────────────── -->
     <section class="card">
@@ -359,6 +387,13 @@ function maskFor(row: VarRow): string {
 }
 .md-input:focus { outline: none; border-color: var(--color-primary); box-shadow: 0 0 0 3px var(--color-primary-soft); }
 .mono { font-family: var(--font-mono); }
+
+.default-image {
+  padding: 16px 18px;
+}
+.default-image .md-input {
+  max-width: 420px;
+}
 
 /* ─── Variable table ─────────────────────────────────────────────────────── */
 .vhd, .vrow {

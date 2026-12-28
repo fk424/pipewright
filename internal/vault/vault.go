@@ -26,12 +26,13 @@ import (
 
 // 凭据类型枚举(DB 存 snake_case 字串;JSON camelCase 字段)。
 const (
-	TypeGitToken    = "git_token"
-	TypeGitHTTP     = "git_http" // Git HTTPS 用户名 + 密码或 Token
-	TypeSSHKey      = "ssh_key"
-	TypeRegistry    = "registry"
-	TypeSSHPassword = "ssh_password" // SSH 登录密码(非 PEM);SSH 层据 looksLikePEM 自动按密码认证
-	TypeDNSToken    = "dns_token"    // DNS 提供商 API 凭据(单字串:Cloudflare token / 「ID,Secret」);掩码走 default 全打点
+	TypeGitToken      = "git_token"
+	TypeGitHTTP       = "git_http" // Git HTTPS 用户名 + 密码或 Token
+	TypeSSHKey        = "ssh_key"
+	TypeRegistry      = "registry"
+	TypeSSHPassword   = "ssh_password"   // SSH 登录密码(非 PEM);SSH 层据 looksLikePEM 自动按密码认证
+	TypeDNSToken      = "dns_token"      // DNS 提供商 API 凭据(单字串:Cloudflare token / 「ID,Secret」);掩码走 default 全打点
+	TypeGenericSecret = "generic_secret" // 通用单值敏感信息(应用密钥、数据库密码等)
 )
 
 // 领域错误。错误体永不含明文/密文/master key。
@@ -140,7 +141,7 @@ func (s *service) configured() bool { return s.key != nil }
 // validateType 校验类型枚举。
 func validateType(t string) error {
 	switch t {
-	case TypeGitToken, TypeGitHTTP, TypeSSHKey, TypeRegistry, TypeSSHPassword, TypeDNSToken:
+	case TypeGitToken, TypeGitHTTP, TypeSSHKey, TypeRegistry, TypeSSHPassword, TypeDNSToken, TypeGenericSecret:
 		return nil
 	default:
 		return ErrInvalidType

@@ -27,7 +27,7 @@ func TestLoadExistingSettingsNoDefaultsOrCredentialDependency(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, err := LoadExistingSettings(context.Background(), db, id)
-	if err != nil || st == nil || len(st.Environments) != 1 || st.Environments[0].EnvVars[0].CredentialID != "deleted" || st.UpdatedAt.Format("2006-01-02T15:04:05Z07:00") != stamp {
+	if err != nil || st == nil || len(st.Environments) != 1 || st.Environments[0].EnvVars[0].CredentialID != "deleted" || st.UpdatedAt.Format("2006-01-02T15:04:05Z07:00") != stamp || st.Build.DefaultImage != DefaultExecutionImage {
 		t.Fatalf("read-only settings = %+v, %v", st, err)
 	}
 	var count int

@@ -36,7 +36,7 @@ export interface SelectOption {
 }
 
 export interface JobField {
-  /** Key written into job.config */
+  /** Key written into job.config (or a UI-only key beginning with `__`). */
   key: string;
   /** Human label (zh) */
   label: string;
@@ -50,6 +50,10 @@ export interface JobField {
   credentialType?: CredentialType;
   /** Render with monospace font (paths, commands, image refs) */
   monospace?: boolean;
+  /** Fallback value used when the key is absent (e.g. toggle default-on) */
+  defaultValue?: string;
+  /** Mark the field as required (shows a marker and a warning when empty) */
+  required?: boolean;
   /** Conditional visibility based on the current config values */
   when?: (config: Record<string, string>) => boolean;
 }
@@ -189,6 +193,7 @@ const DEPLOY_ARTIFACT_OPTIONS: SelectOption[] = [
       return t("pipelineJob.artifactImage");
     },
   },
+  { value: "command", label: "command" },
   {
     value: "dist",
     get label() {
@@ -1146,6 +1151,131 @@ export const JOB_TYPE_SPECS: Record<string, JobTypeSpec> = {
     category: "custom",
     fields: SCRIPT_FIELDS,
   },
+
+  write_file: {
+    type: "write_file",
+    get label() {
+      return t("pipelineJob.typeWriteFileLabel");
+    },
+    get description() {
+      return t("pipelineJob.typeWriteFileDesc");
+    },
+    accent: "amber",
+    category: "custom",
+    fields: [
+      {
+        key: "filePath",
+        get label() {
+          return t("pipelineJob.fieldWriteFilePathLabel");
+        },
+        kind: "text",
+        monospace: true,
+        placeholder: ".env.runtime",
+        get hint() {
+          return t("pipelineJob.fieldWriteFilePathHint");
+        },
+      },
+      {
+        key: "contentSource",
+        get label() {
+          return t("pipelineJob.fieldWriteFileContentSourceLabel");
+        },
+        kind: "select",
+        options: [
+          {
+            value: "text",
+            get label() {
+              return t("pipelineJob.fieldWriteFileContentSourceInline");
+            },
+          },
+          {
+            value: "file",
+            get label() {
+              return t("pipelineJob.fieldWriteFileContentSourceFile");
+            },
+          },
+        ],
+      },
+      {
+        key: "content",
+        get label() {
+          return t("pipelineJob.fieldWriteFileContentLabel");
+        },
+        kind: "textarea",
+        monospace: true,
+        placeholder: "IMAGE_TAG=${PIPEWRIGHT_COMMIT_SHORT}",
+        get hint() {
+          return t("pipelineJob.fieldWriteFileContentHint");
+        },
+        when: (c) => c.contentSource !== "file",
+      },
+      {
+        key: "contentFile",
+        get label() {
+          return t("pipelineJob.fieldWriteFileContentFileLabel");
+        },
+        kind: "text",
+        monospace: true,
+        required: true,
+        placeholder: "templates/env.template",
+        get hint() {
+          return t("pipelineJob.fieldWriteFileContentFileHint");
+        },
+        when: (c) => c.contentSource === "file",
+      },
+      {
+        key: "expandVariables",
+        get label() {
+          return t("pipelineJob.fieldWriteFileExpandLabel");
+        },
+        kind: "toggle",
+        defaultValue: "true",
+        get hint() {
+          return t("pipelineJob.fieldWriteFileExpandHint");
+        },
+      },
+    ],
+  },
+
+  package_files: {
+    type: "package_files",
+    get label() {
+      return t("pipelineJob.typePackageFilesLabel");
+    },
+    get description() {
+      return t("pipelineJob.typePackageFilesDesc");
+    },
+    accent: "amber",
+    category: "build",
+    fields: [
+      {
+        key: "outputName",
+        get label() { return t("pipelineJob.fieldPackageFilesOutputNameLabel"); },
+        kind: "text",
+        monospace: true,
+        placeholder: "dist.tgz",
+        get hint() { return t("pipelineJob.fieldPackageFilesOutputNameHint"); },
+      },
+      {
+        key: "include",
+        get label() { return t("pipelineJob.fieldPackageFilesIncludeLabel"); },
+        kind: "textarea",
+        monospace: true,
+        placeholder: "docker-compose.yml\n.env\n.env.runtime",
+        get hint() { return t("pipelineJob.fieldPackageFilesIncludeHint"); },
+        required: true,
+      },
+      {
+        key: "exclude",
+        get label() { return t("pipelineJob.fieldPackageFilesExcludeLabel"); },
+        kind: "textarea",
+        monospace: true,
+        placeholder: ".git/**\nnode_modules/**",
+        get hint() { return t("pipelineJob.fieldPackageFilesExcludeHint"); },
+      },
+    ],
+  },
+
 };
 
 // ─── Lookups ──────────────────────────────────────────────────────────────────
@@ -1163,6 +1293,8 @@ export const PICKABLE_TYPES: readonly string[] = [
   "health_check",
   "notify",
   "script",
+  "write_file",
+  "package_files",
   "templated",
 ];
 

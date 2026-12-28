@@ -135,7 +135,11 @@ func makeManualRunHandler(svc run.Service, params run.ParameterService, settings
 			writeRunError(w, err)
 			return
 		}
-		runParams := normalizeRunParams(req.Params)
+		runParams, paramErr := normalizeRunParams(req.Params)
+		if paramErr != nil {
+			writeError(w, http.StatusUnprocessableEntity, "invalid_parameter", paramErr.Error())
+			return
+		}
 		if _, reserved := runParams[run.SelectedEnvironmentParamKey]; reserved {
 			writeError(w, http.StatusUnprocessableEntity, "invalid_parameter", "参数名为系统保留名称")
 			return
@@ -254,9 +258,9 @@ func logManualTargetEnv(projectID, phase string, params map[string]string) {
 }
 
 // normalizeRunParams 规范化运行参数:trim key、剔除空 key(value 原样保留)。nil/空 → nil。
-func normalizeRunParams(in map[string]string) map[string]string {
+func normalizeRunParams(in map[string]string) (map[string]string, error) {
 	if len(in) == 0 {
-		return nil
+		return nil, nil
 	}
 	out := make(map[string]string, len(in))
 	for k, v := range in {
@@ -266,7 +270,7 @@ func normalizeRunParams(in map[string]string) map[string]string {
 		}
 	}
 	if len(out) == 0 {
-		return nil
+		return nil, nil
 	}
-	return out
+	return out, nil
 }

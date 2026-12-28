@@ -65,6 +65,9 @@ func TestSettingsGetLazyDefaultHTTP(t *testing.T) {
 	if build["artifactType"] != "image" {
 		t.Fatalf("默认产物应为 image, got %v", build["artifactType"])
 	}
+	if build["defaultImage"] != pipeline.DefaultExecutionImage {
+		t.Fatalf("默认执行镜像应为 %s, got %v", pipeline.DefaultExecutionImage, build["defaultImage"])
+	}
 	if vars, ok := build["vars"].([]any); !ok || len(vars) != 0 {
 		t.Fatalf("默认构建变量应为 []: %v", build["vars"])
 	}
@@ -78,7 +81,7 @@ func TestSettingsBuildModelToggleRoundTripHTTP(t *testing.T) {
 	base := srv.URL + "/api/projects/" + projID + "/pipeline/settings"
 
 	// 模型 B 工具链。
-	body := `{"build":{"model":"toolchain","toolchain":{"language":"node","version":"22"},
+	body := `{"build":{"model":"toolchain","defaultImage":"node:20","toolchain":{"language":"node","version":"22"},
 	          "artifactType":"jar","vars":[{"key":"NODE_ENV","secret":false,"value":"production"}],
 	          "cache":{"enabled":true,"paths":["node_modules"]}},"environments":[]}`
 	resp := doJSON(t, client, http.MethodPut, base, csrf, body)
@@ -91,7 +94,7 @@ func TestSettingsBuildModelToggleRoundTripHTTP(t *testing.T) {
 	var dto map[string]any
 	_ = json.Unmarshal(raw, &dto)
 	build, _ := dto["build"].(map[string]any)
-	if build["model"] != "toolchain" || build["artifactType"] != "jar" {
+	if build["model"] != "toolchain" || build["artifactType"] != "jar" || build["defaultImage"] != "node:20" {
 		t.Fatalf("模型 B 往返失败: %v", build)
 	}
 
@@ -108,6 +111,9 @@ func TestSettingsBuildModelToggleRoundTripHTTP(t *testing.T) {
 	build2, _ := dto2["build"].(map[string]any)
 	if build2["model"] != "dockerfile" || build2["dockerfilePath"] != "Dockerfile" {
 		t.Fatalf("模型 A 切换失败(应补默认 Dockerfile 路径): %v", build2)
+	}
+	if build2["defaultImage"] != pipeline.DefaultExecutionImage {
+		t.Fatalf("省略 defaultImage 时应回退到平台默认镜像: %v", build2["defaultImage"])
 	}
 }
 
@@ -193,6 +199,25 @@ func TestSettingsInvalidArtifact422(t *testing.T) {
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusUnprocessableEntity {
 		t.Fatalf("status = %d, want 422", resp.StatusCode)
+	}
+}
+
+func TestSettingsCustomVariableKeysAllowNamespaceLikePrefixes(t *testing.T) {
+	for _, key := range []string{"PW_MYTEST", "PIPEWRIGHT_RUN_ID", "SECRET_TOKEN"} {
+		t.Run(key, func(t *testing.T) {
+			srv, client, csrf, projID := setupSettingsServer(t)
+			base := srv.URL + "/api/projects/" + projID + "/pipeline/settings"
+			body := `{"build":{"model":"dockerfile","artifactType":"image"},"environments":[{"name":"prod","targetServerIds":["s1"],"envVars":[{"key":"` + key + `","secret":false,"value":"x"}],"imageRegistry":{"type":"","url":""}}]}`
+			resp := doJSON(t, client, http.MethodPut, base, csrf, body)
+			defer resp.Body.Close()
+			raw, _ := io.ReadAll(resp.Body)
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("status = %d, want 200, body=%s", resp.StatusCode, raw)
+			}
+			if !strings.Contains(string(raw), `"key":"`+key+`"`) {
+				t.Fatalf("saved settings missing key %q: %s", key, raw)
+			}
+		})
 	}
 }
 

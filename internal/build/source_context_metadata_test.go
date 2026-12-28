@@ -141,10 +141,10 @@ func TestSourceContextRemoteRunnerMetadata(t *testing.T) {
 	}
 	for _, cmd := range target.cmds {
 		if len(cmd) > 1 && cmd[0] == "docker" && cmd[1] == "run" {
-			joined := strings.Join(cmd, " ")
+			envFile := remoteDockerRunEnvFile(t, target, cmd)
 			for _, want := range []string{"PIPELINE_ID=remote-run", "DATETIME=2026-11-04 01:32:31", "TIMESTAMP=1793755951", "CI_COMMIT_TITLE=fixture title", "CI_COMMIT_AUTHOR=fixture author", "CI_COMMIT_ID=" + checkoutTestSHA[:7]} {
-				if !strings.Contains(joined, want) {
-					t.Fatalf("missing %q: %v", want, cmd)
+				if !strings.Contains(envFile, want) {
+					t.Fatalf("missing %q in %q (cmd %v)", want, envFile, cmd)
 				}
 			}
 			return

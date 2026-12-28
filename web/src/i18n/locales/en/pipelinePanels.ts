@@ -76,7 +76,7 @@ export default {
   envServerUnavailable: "Inaccessible or deleted",
   envEnvVars: 'Environment variables',
   envVarKeyAria: 'Variable key',
-  envEnvVarsHint: "For builds/scripts; overrides project variables with the same name. Node env takes precedence. Not injected into remote Docker runtime.",
+  envEnvVarsHint: "Plain unprefixed environment variable names for builds/scripts; legacy PW_PROJ_VAR_*, PW_ENV_VAR_* and PW_PARAM_* aliases are kept too. Environment/credential variables override project variables with the same name, and node env (including script.env) takes precedence. Vault references resolve at execution time.",
   envRegistryCredUnavailable: "{id} (unavailable)",
   envRegistryCredWarning: "Registry credential is inaccessible, deleted, or the wrong type. Its reference is retained.",
   envVaultCredAria: 'Vault credential',
@@ -105,6 +105,9 @@ export default {
   // ─── VarsCacheTab ──────────────────────────────────────────────
   vcBuildVars: "Project variables (builds/scripts)",
   vcBuildVarsSub: "Project defaults; selected environment values override these, then node env takes precedence. Secrets use vault references.",
+  vcDefaultImage: "Project default execution image",
+  vcDefaultImageSub: "Script nodes without an image run in a container from this image; an explicit node image takes precedence.",
+  vcDefaultImageAria: "Default execution image",
   vcColKey: 'Key',
   vcColValueRef: 'Value / reference',
   vcColSource: 'Source',

@@ -246,16 +246,16 @@ func ResolveReferences(ctx context.Context, svc CustomNodeService, spec *pipelin
 			if err != nil {
 				return fmt.Errorf("custom node %q: %w", name, err)
 			}
-			// Keep the library node authoritative for commands. The repository YAML
-			// may explicitly override only the image for this custom node.
-			overrideImage, hasImageOverride := job.Config["image"]
-			merged := make(map[string]any, len(node.Config)+2)
+			// The reusable node supplies defaults; explicit pipeline config wins.
+			// This is important for deployment commands, which often differ by
+			// repository while sharing the same target-node template.
+			merged := make(map[string]any, len(node.Config)+len(job.Config)+1)
 			for k, v := range node.Config {
 				merged[k] = v
 			}
-			if hasImageOverride {
-				if image, ok := overrideImage.(string); ok && strings.TrimSpace(image) != "" {
-					merged["image"] = image
+			for k, v := range job.Config {
+				if k != "customNodeName" {
+					merged[k] = v
 				}
 			}
 			merged["customNodeName"] = name

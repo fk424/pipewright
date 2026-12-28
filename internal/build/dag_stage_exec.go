@@ -2,6 +2,7 @@ package build
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/huangchengsir/pipewright/internal/tenancy"
@@ -9,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +23,7 @@ import (
 	"github.com/huangchengsir/pipewright/internal/project"
 	"github.com/huangchengsir/pipewright/internal/run"
 	"github.com/huangchengsir/pipewright/internal/runretry"
+	"github.com/huangchengsir/pipewright/internal/varname"
 )
 
 // dag_stage_exec.go 是 DAG 调度器(dagrun)的**真实阶段执行器**(Epic 8 · Story 8-2)。
@@ -47,12 +50,6 @@ import (
 func isScriptJob(jobType string) bool {
 	t := strings.TrimSpace(jobType)
 	return t == pipeline.StepTypeScript || t == "custom" || t == "build_frontend" || t == "build_backend" || t == "templated"
-}
-
-// isRemoteScriptJob runs a command directly on a configured Remote Runner,
-// without pulling or starting a build container.
-func isRemoteScriptJob(jobType string) bool {
-	return strings.TrimSpace(jobType) == "remote_script"
 }
 
 // tplPlaceholder 匹配 {{key}} 占位(key 为标识符)。自定义节点参数渲染用。
@@ -118,6 +115,14 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 			_ = rep.Log(ctx, streamStdout, "· 进入检查点阶段执行路径")
 			return b.runRecoveryStage(ctx, r, stage, rep, reportSink, ex)
 		}
+		if rejectLocalWriteFileJobs(ctx, stage, rep) {
+			for _, job := range stage.Jobs {
+				if !isWriteFileJob(job.Type) {
+					_ = rep.JobDone(context.WithoutCancel(ctx), job.ID, run.StepSkipped)
+				}
+			}
+			return ErrBuildFailed
+		}
 		// Fail the whole stage during initialization. Do not start a container
 		// job merely to discover that the controller has no local CLI.
 		if b.localContainerCLIUnavailable() && stageNeedsContainerCLI(stage) {
@@ -153,9 +158,15 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 		deployJobs := make([]pipeline.Job, 0, len(stage.Jobs))
 		notifyJobs := make([]pipeline.Job, 0, len(stage.Jobs))
 		hasPushJob := false
+		hasWriteFileJob := false
+		hasPackageFilesJob := false
 		needsDeployDefaults := false
 		for _, jb := range stage.Jobs {
 			switch {
+			case isWriteFileJob(jb.Type):
+				hasWriteFileJob = true
+			case isPackageFilesJob(jb.Type):
+				hasPackageFilesJob = true
 			case isScriptJob(jb.Type):
 				scriptJobs = append(scriptJobs, jb)
 			case isBuildImageJob(jb.Type):
@@ -172,7 +183,7 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 
 		needsBuild := len(scriptJobs) > 0 || len(buildImageJobs) > 0
 		// 没有任何可执行节点(script/build_image/deploy_ssh/notify)且无 post → 诚实占位放行。
-		if !needsBuild && !hasPushJob && len(deployJobs) == 0 && len(notifyJobs) == 0 && len(stage.Post) == 0 && len(stage.Services) == 0 {
+		if !needsBuild && !hasPushJob && !hasWriteFileJob && !hasPackageFilesJob && len(deployJobs) == 0 && len(notifyJobs) == 0 && len(stage.Post) == 0 && len(stage.Services) == 0 {
 			for _, jb := range stage.Jobs {
 				_ = rep.JobRunning(ctx, jb.ID)
 				jr := rep.JobReporter(jb.ID)
@@ -305,9 +316,9 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 			}
 
 			// ── 既有路径(零行为变化):类型分组串行,共用单一阶段工作区 ──
+			// 步骤输出→下游变量(P1):同阶段 job 间经 $PIPEWRIGHT_ENV 文件传值,carriedEnv 累积注入后续 job(含部署节点)。
+			var carriedEnv []pipeline.BuildVar
 			if needsBuild {
-				// 步骤输出→下游变量(P1):同阶段 job 间经 $PIPEWRIGHT_ENV 文件传值,carriedEnv 累积注入后续 job。
-				var carriedEnv []pipeline.BuildVar
 				for _, jb := range scriptJobs {
 					if canceled(ctx) {
 						return run.ErrCanceled
@@ -321,15 +332,15 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 					_ = rep.JobRunning(ctx, jb.ID)
 					jrep := rep.JobReporter(jb.ID)
 					jsink := &reporterSink{rep: jrep}
-					step, verr := scriptStepFromJob(jb)
+					step, verr := scriptStepFromJob(jb, settings)
 					if verr != nil {
 						_ = jrep.Log(ctx, streamStderr, fmt.Sprintf("script job「%s」配置无效:%v", jb.Name, verr))
 						_ = rep.JobDone(ctx, jb.ID, run.StepFailed)
 						return ErrBuildFailed
 					}
-					// 注入顺序:运行参数 → 上游 job 输出(carriedEnv)→ 流水线级变量(「变量与缓存」,
-					// 含 secret,vault 即取即用)→ 所选环境变量 → job 自身 env → PIPEWRIGHT_ENV(系统,末位防覆盖)。
-					step.Env = appendSourceEnv(ctx, r, scriptEnv(settings, r.Trigger.ResolvedEnvironment, r.Trigger.Params, carriedEnv, step.Env))
+					// 注入顺序:运行参数 → 上游 job 输出(carriedEnv)→ 项目变量 → 所选环境/凭据变量
+					// → job 自身 env(含节点 script.env / 矩阵变量)→ TARGET_ENV 参数 → 系统元数据/PIPEWRIGHT_ENV。
+					step.Env = scriptEnvironment(ctx, r, proj, settings, carriedEnv, step.Env)
 					// 旁挂服务网络:脚本容器加入,按服务名互访。
 					if svcNetwork != "" {
 						step.Resource.Network = svcNetwork
@@ -407,7 +418,7 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 				}
 				_ = rep.JobRunning(ctx, jb.ID)
 				jrep := rep.JobReporter(jb.ID)
-				if err := b.runDeployJobWithEnvironment(ctx, jrep, jb, r.ID, r.Trigger.Params, settings, r.Trigger.ResolvedEnvironment, stage); err != nil {
+				if err := b.runDeployJobWithEnvironment(ctx, jrep, jb, r, proj, settings, carriedEnv, stage); err != nil {
 					_ = rep.JobDone(ctx, jb.ID, run.StepFailed)
 					return err
 				}
@@ -424,9 +435,23 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 				_ = rep.JobDone(ctx, jb.ID, run.StepSuccess)
 			}
 
+			for _, jb := range stage.Jobs {
+				if !isWriteFileJob(jb.Type) && !isPackageFilesJob(jb.Type) {
+					continue
+				}
+				_ = rep.JobRunning(ctx, jb.ID)
+				message := writeFileLocalUnavailableMessage
+				if isPackageFilesJob(jb.Type) {
+					message = "package_files 节点仅支持在远程 Runner 主机工作区执行；当前未使用远程 Runner，已拒绝放行"
+				}
+				_ = rep.JobReporter(jb.ID).Log(ctx, streamStderr, message)
+				_ = rep.JobDone(context.WithoutCancel(ctx), jb.ID, run.StepFailed)
+				return ErrBuildFailed
+			}
+
 			// The grouped path otherwise silently omits unsupported jobs.
 			for _, jb := range stage.Jobs {
-				if !isScriptJob(jb.Type) && !isBuildImageJob(jb.Type) && !isDeployJob(jb.Type) &&
+				if !isScriptJob(jb.Type) && !isBuildImageJob(jb.Type) && !isDeployJob(jb.Type) && !isPackageFilesJob(jb.Type) &&
 					strings.TrimSpace(jb.Type) != "notify" && strings.TrimSpace(jb.Type) != "git_source" && strings.TrimSpace(jb.Type) != "push_image" {
 					run.RecordExecution(rep, run.ExecutionStub)
 				}
@@ -437,7 +462,7 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 		// 阶段后置步骤(P1 · 对标 Jenkins post):无论 job 成败,按 condition 在同工作区跑清理/通知/归档
 		// (best-effort,post 失败只记日志、不改阶段结果)。用 WithoutCancel,使取消/失败后清理仍能跑。
 		if hasPost && workspace != "" {
-			b.runStagePost(context.WithoutCancel(ctx), sink, r, stage, workspace, jobErr != nil, rep)
+			b.runStagePost(context.WithoutCancel(ctx), sink, r, proj, settings, stage, workspace, jobErr != nil, rep)
 		}
 		return jobErr
 	}
@@ -594,12 +619,18 @@ func (b *Builder) runStageJobsDAG(
 			case isBuildImageJob(jb.Type):
 				return b.runBuildImageJobIsolated(ctx, jsink, jrep, r, jb, stage, proj, settings, false)
 			case isDeployJob(jb.Type):
-				return b.runDeployJobWithEnvironment(ctx, jrep, jb, r.ID, r.Trigger.Params, settings, r.Trigger.ResolvedEnvironment, stage)
+				return b.runDeployJobWithEnvironment(ctx, jrep, jb, r, proj, settings, upstreamEnv, stage)
 			case strings.TrimSpace(jb.Type) == "push_image":
 				return b.runPushImageJob(ctx, r, stage, jb, jrep, proj, settings, images)
 			case strings.TrimSpace(jb.Type) == "notify":
 				b.runNotifyJob(ctx, jrep, jb, r)
 				return nil
+			case isWriteFileJob(jb.Type):
+				_ = jrep.Log(ctx, streamStderr, writeFileLocalUnavailableMessage)
+				return ErrBuildFailed
+			case isPackageFilesJob(jb.Type):
+				_ = jrep.Log(ctx, streamStderr, "package_files 节点仅支持在远程 Runner 主机工作区执行")
+				return ErrBuildFailed
 			default:
 				if strings.TrimSpace(jb.Type) != "git_source" {
 					run.RecordExecution(jrep, run.ExecutionStub)
@@ -723,15 +754,13 @@ func (b *Builder) runScriptJobIsolated(
 	defer cleanup()
 	before := scanRecoveryWorkspace(ctx, ws)
 
-	step, verr := scriptStepFromJob(jb)
+	step, verr := scriptStepFromJob(jb, settings)
 	if verr != nil {
 		_ = rep.Log(ctx, streamStderr, fmt.Sprintf("script job「%s」配置无效:%v", jb.Name, verr))
 		return nil, ErrBuildFailed
 	}
-	// 注入顺序:运行参数 → 上游 job 输出 → 流水线级变量(「变量与缓存」,含 secret,vault 即取即用)
-	// → 所选环境变量 → job 自身 env(后者覆盖同名)。此前流水线级变量只注入镜像构建路径、不到 script 步骤(漏),
-	// 导致脚本节点拿不到「变量与缓存」里配的 secret(如发版的 GITHUB_TOKEN)。本修复补齐。
-	step.Env = appendSourceEnv(ctx, r, scriptEnv(settings, r.Trigger.ResolvedEnvironment, r.Trigger.Params, upstreamEnv, step.Env))
+	// 注入顺序:运行参数 → 上游 job 输出 → 项目变量 → 所选环境/凭据变量 → job/node 自身 env → 系统元数据。
+	step.Env = scriptEnvironment(ctx, r, proj, settings, upstreamEnv, step.Env)
 	if svcNetwork != "" {
 		step.Resource.Network = svcNetwork
 	}
@@ -777,14 +806,18 @@ func (b *Builder) runBuildImageJobIsolated(
 // runDeployJob 执行一个 deploy_ssh 节点:把本 run 已产出的产物经 SSH 部署到节点配置的目标机
 // (复用 deploy.Service.DeployForStage 中途部署,不动 run 终态)。任一目标失败 → 阶段失败、阻断下游。
 func (b *Builder) runDeployJob(ctx context.Context, rep dagrun.StageReporter, jb pipeline.Job, runID string, params map[string]string, stages ...pipeline.Stage) error {
-	return b.runDeployJobWithEnvironment(ctx, rep, jb, runID, params, nil, "", stages...)
+	return b.runDeployJobWithEnvironment(ctx, rep, jb, &run.Run{ID: runID, Trigger: run.Trigger{Params: params}}, nil, nil, nil, stages...)
 }
 
-func (b *Builder) runDeployJobWithEnvironment(ctx context.Context, rep dagrun.StageReporter, jb pipeline.Job, runID string, params map[string]string, settings *pipeline.Settings, envName string, stages ...pipeline.Stage) error {
+func (b *Builder) runDeployJobWithEnvironment(ctx context.Context, rep dagrun.StageReporter, jb pipeline.Job, r *run.Run, proj *project.Project, settings *pipeline.Settings, upstream []pipeline.BuildVar, stages ...pipeline.Stage) error {
 	if b.deployer == nil {
 		run.RecordExecution(rep, run.ExecutionStub)
 		_ = rep.Log(ctx, streamStdout, "· 部署节点:部署服务未注入,跳过")
 		return nil
+	}
+	runID, params, envName := "", map[string]string(nil), ""
+	if r != nil {
+		runID, params, envName = r.ID, r.Trigger.Params, r.Trigger.ResolvedEnvironment
 	}
 	serverIDs := deployServerIDs(jb, settings, envName)
 	targetSource := "所选环境"
@@ -1219,13 +1252,10 @@ func (b *Builder) collectOneFileArtifact(ctx context.Context, workspace, rel, sl
 }
 
 // scriptStepFromJob 从画布 job.Config 构造一条 script 步骤(image + 多行 commands + 可选 workDir)。
-// image 缺失或 commands 全空 → 错误(诚实失败,不静默跳过)。
-func scriptStepFromJob(jb pipeline.Job) (pipeline.PipelineStep, error) {
+// image 缺失/null/空时使用项目默认执行镜像;commands 全空 → 错误(诚实失败,不静默跳过)。
+func scriptStepFromJob(jb pipeline.Job, settings *pipeline.Settings) (pipeline.PipelineStep, error) {
 	ctx := templateContext(jb.Config)
-	image := renderTemplate(cfgString(jb.Config, "image"), ctx)
-	if image == "" {
-		return pipeline.PipelineStep{}, errors.New("缺少运行镜像(image)")
-	}
+	image := pipeline.EffectiveScriptImage(renderTemplate(cfgString(jb.Config, "image"), ctx), settings)
 	// 自定义节点(templated):有 commandTemplate 则渲染 {{参数}} 作命令;否则用原始 commands。
 	rawCmds := cfgString(jb.Config, "commands")
 	if tpl := cfgString(jb.Config, "commandTemplate"); tpl != "" {
@@ -1241,7 +1271,7 @@ func scriptStepFromJob(jb pipeline.Job) (pipeline.PipelineStep, error) {
 		Type:     pipeline.StepTypeScript,
 		Image:    image,
 		Commands: cmds,
-		Env:      matrixEnvVars(jb.Config), // 矩阵 cell 注入的 axis 环境变量(MATRIX_<AXIS>),空时 nil
+		Env:      nodeEnvVars(jb.Config), // 矩阵 cell 变量 + 节点 script.env(后者优先),空时 nil
 		WorkDir:  renderTemplate(cfgString(jb.Config, "workDir"), ctx),
 		// 任务级 timeout/retry/资源规格(P0 引擎能力):从 job.Config 自由 KV 读取(非负;非法/缺失→零值=旧行为)。
 		TimeoutSeconds: cfgNonNegInt(jb.Config, "timeoutSeconds"),
@@ -1293,17 +1323,27 @@ func matrixEnvVars(cfg map[string]any) []pipeline.BuildVar {
 	}
 	switch m := raw.(type) {
 	case map[string]string:
-		out := make([]pipeline.BuildVar, 0, len(m))
-		for k, v := range m {
-			out = append(out, collect(k, v))
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		out := make([]pipeline.BuildVar, 0, len(keys))
+		for _, k := range keys {
+			out = append(out, collect(k, m[k]))
 		}
 		return out
 	case map[string]any:
-		out := make([]pipeline.BuildVar, 0, len(m))
+		keys := make([]string, 0, len(m))
 		for k, v := range m {
-			if s, ok := v.(string); ok {
-				out = append(out, collect(k, s))
+			if _, ok := v.(string); ok {
+				keys = append(keys, k)
 			}
+		}
+		sort.Strings(keys)
+		out := make([]pipeline.BuildVar, 0, len(keys))
+		for _, k := range keys {
+			out = append(out, collect(k, m[k].(string)))
 		}
 		return out
 	default:
@@ -1311,18 +1351,90 @@ func matrixEnvVars(cfg map[string]any) []pipeline.BuildVar {
 	}
 }
 
-// runParamsAsEnv 把运行参数(明文 K=V)转为非 secret BuildVar(注入容器环境)。键序确定性不保证(map),
-// 但同名键不会重复(map 天然去重)。
+// nodeEnvVars combines matrix-expanded axis variables with the node's own
+// script.env configuration. Node config env wins on duplicate keys. The YAML
+// compiler stores script.env as a JSON object string; in-memory callers may
+// also provide a map directly.
+func nodeEnvVars(cfg map[string]any) []pipeline.BuildVar {
+	vars := matrixEnvVars(cfg)
+	if cfg == nil {
+		return vars
+	}
+	raw, ok := cfg["env"]
+	if !ok || raw == nil {
+		return vars
+	}
+	var values map[string]string
+	switch m := raw.(type) {
+	case map[string]string:
+		values = m
+	case map[string]any:
+		values = make(map[string]string, len(m))
+		for k, v := range m {
+			if s, ok := v.(string); ok {
+				values[k] = s
+			}
+		}
+	case string:
+		if strings.TrimSpace(m) != "" {
+			var decoded map[string]string
+			if err := json.Unmarshal([]byte(m), &decoded); err == nil {
+				values = decoded
+			}
+		}
+	}
+	if len(values) == 0 {
+		return vars
+	}
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		vars = append(vars, pipeline.BuildVar{Key: k, Value: values[k]})
+	}
+	return vars
+}
+
+// runParamsAsEnv turns run parameters (plain K=V) into environment variables.
+// Internal selection metadata and reserved system metadata names are skipped.
 func runParamsAsEnv(params map[string]string) []pipeline.BuildVar {
 	if len(params) == 0 {
 		return nil
 	}
-	out := make([]pipeline.BuildVar, 0, len(params))
-	for k, v := range params {
-		if k == run.SelectedEnvironmentParamKey {
+	keys := make([]string, 0, len(params))
+	for k := range params {
+		if k == run.SelectedEnvironmentParamKey || k == "" || varname.IsReservedRawName(k) {
 			continue
 		}
-		out = append(out, pipeline.BuildVar{Key: k, Value: v, Secret: false})
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]pipeline.BuildVar, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, pipeline.BuildVar{Key: k, Value: params[k], Secret: false})
+	}
+	return out
+}
+
+// runParamAliases preserves the legacy PW_PARAM_<key> environment variables for
+// all user-supplied run parameters.
+func runParamAliases(params map[string]string) []pipeline.BuildVar {
+	if len(params) == 0 {
+		return nil
+	}
+	keys := make([]string, 0, len(params))
+	for k := range params {
+		if k == run.SelectedEnvironmentParamKey || k == "" {
+			continue
+		}
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	out := make([]pipeline.BuildVar, 0, len(keys))
+	for _, k := range keys {
+		out = append(out, pipeline.BuildVar{Key: varname.ParameterPrefix + k, Value: params[k], Secret: false})
 	}
 	return out
 }

@@ -58,6 +58,8 @@ export default {
   typeSshKey: 'SSH 키',
   typeSshPassword: 'SSH 비밀번호',
   typeRegistry: '레지스트리',
+  typeDnsToken: 'DNS 토큰',
+  typeGenericSecret: '일반 비밀값',
 
   maskTitle: '마스킹 값(편집에서 평문 보기 가능)',
   maskAria: '마스킹: {value}',

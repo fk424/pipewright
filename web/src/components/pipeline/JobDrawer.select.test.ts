@@ -21,6 +21,50 @@ const job: PipelineJob = {
 }
 
 describe('JobDrawer deployment select', () => {
+  it('hydrates omitted or null script images as empty and persists them as null', async () => {
+    for (const config of [{ image: null, commands: 'npm ci' }, { commands: 'npm ci' }]) {
+      const scriptJob: PipelineJob = {
+        id: 'script-1', name: '编译脚本', type: 'script', summary: '', config,
+      }
+      const wrapper = mount(JobDrawer, { props: { job: scriptJob, stage } })
+      try {
+        expect(wrapper.find('[data-config-key="__executionMode"]').exists()).toBe(false)
+        const image = wrapper.get('[data-config-key="image"] input')
+        expect((image.element as HTMLInputElement).value).toBe('')
+        const commands = wrapper.get('[data-config-key="commands"] textarea')
+        await commands.setValue('npm run build')
+        await commands.trigger('blur')
+        const saved = (wrapper.emitted('update')!.at(-1)![0] as PipelineJob).config
+        expect(saved.image).toBeNull()
+        expect(Object.hasOwn(saved, '__executionMode')).toBe(false)
+      } finally {
+        wrapper.unmount()
+      }
+    }
+  })
+
+  it('persists an explicit script image and converts an emptied image to null', async () => {
+    const scriptJob: PipelineJob = {
+      id: 'script-2', name: '编译脚本', type: 'script', summary: '',
+      config: { commands: 'npm ci' },
+    }
+    const wrapper = mount(JobDrawer, { props: { job: scriptJob, stage } })
+    try {
+      const image = wrapper.get('[data-config-key="image"] input')
+      await image.setValue('maven:3.9-eclipse-temurin-21')
+      await image.trigger('blur')
+      expect((wrapper.emitted('update')!.at(-1)![0] as PipelineJob).config.image).toBe('maven:3.9-eclipse-temurin-21')
+
+      await image.setValue('   ')
+      await image.trigger('blur')
+      const config = (wrapper.emitted('update')!.at(-1)![0] as PipelineJob).config
+      expect(config.image).toBeNull()
+      expect(Object.hasOwn(config, '__executionMode')).toBe(false)
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('opts in to local Docker without silently replacing the original script', async () => {
     const archiveJob = { ...job, config: { artifactType: 'archive', restartCommand: 'docker build . && docker run app', custom: 'keep' } }
     const wrapper = mount(JobDrawer, { props: { job: archiveJob, stage } })
@@ -71,6 +115,23 @@ describe('JobDrawer deployment select', () => {
     } finally { wrapper.unmount() }
   })
 
+  it('offers the package_files archive producer as a deployment artifact source', () => {
+    const packageStage: PipelineStage = { id: 'prepare', name: '准备部署文件', kind: 'build', jobs: [{
+      id: 'package', name: '打包部署文件', type: 'package_files', summary: '',
+       config: { include: 'docker-compose.yml\n.env\n.env.runtime', outputName: 'compose.tgz' },
+    }] }
+    const deployJob = { ...job, config: { artifactType: 'dist', serverId: 'missing-server' } }
+    const deployStage = { ...stage, jobs: [deployJob], needs: ['prepare'] }
+    const wrapper = mount(JobDrawer, { props: { job: deployJob, stage: deployStage, stages: [packageStage, deployStage], servers: [] } })
+    try {
+      const options = wrapper.get('[data-config-key="artifactSource"]').findComponent(AppSelect).props('options') as { value: string; label: string }[]
+      expect(options).toContainEqual({
+        value: JSON.stringify({ stageId: 'prepare', jobId: 'package', declarationIndex: 0 }),
+         label: '准备部署文件 / 打包部署文件 / compose.tgz',
+      })
+    } finally { wrapper.unmount() }
+  })
+
   it('exposes the current image source, tag template and source navigation without a previous run', async () => {
     const publish: PipelineStage = { id: 'publish', name: '推送到 Harbor', kind: 'build', jobs: [{
       id: 'push', name: '推送日期版本镜像', type: 'push_image', summary: '',
@@ -103,6 +164,26 @@ describe('JobDrawer deployment select', () => {
     } finally { wrapper.unmount() }
   })
 
+  it('uses only text and file modes and hides inline content in file mode', async () => {
+    const writeJob: PipelineJob = {
+      id: 'write-1', name: 'compose-runtime-env', type: 'write_file', summary: '',
+      config: { filePath: '.env.runtime', contentSource: 'text', content: 'IMAGE_TAG=x' },
+    }
+    const wrapper = mount(JobDrawer, { props: { job: writeJob, stage } })
+    try {
+      const source = wrapper.get('[data-config-key="contentSource"]').findComponent(AppSelect)
+      expect((source.props('options') as { value: string }[]).map((option) => option.value)).toEqual(['text', 'file'])
+      expect(wrapper.find('[data-config-key="content"]').exists()).toBe(true)
+      source.vm.$emit('update:modelValue', 'file')
+      await wrapper.vm.$nextTick()
+      expect(wrapper.find('[data-config-key="contentFile"]').exists()).toBe(true)
+      expect(wrapper.find('[data-config-key="content"]').exists()).toBe(false)
+      expect((wrapper.emitted('update')?.at(-1)?.[0] as PipelineJob).config.content).toBe('IMAGE_TAG=x')
+    } finally {
+      wrapper.unmount()
+    }
+  })
+
   it('writes a custom-menu selection into the job config', async () => {
     const wrapper = mount(JobDrawer, { attachTo: document.body, props: { job, stage } })
     try {
@@ -112,7 +193,7 @@ describe('JobDrawer deployment select', () => {
       expect(artifactSelect).toBeDefined()
       await artifactSelect!.find('[role="combobox"]').trigger('click')
       const options = document.body.querySelectorAll('.app-select__menu--portal [role="option"]')
-      expect(options).toHaveLength(5)
+      expect(options).toHaveLength(6)
       ;(options[1] as HTMLButtonElement).click()
       await wrapper.vm.$nextTick()
 

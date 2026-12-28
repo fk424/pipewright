@@ -135,7 +135,7 @@ describe('JobDrawer expanded command editor', () => {
     }
   })
 
-  it('only dismisses an unchanged command draft when the backdrop is clicked', async () => {
+  it('keeps the command editor open when the backdrop is clicked', async () => {
     await openEditor()
     const clickBackdrop = async () => {
       const dialog = commandEditor()!
@@ -150,11 +150,13 @@ describe('JobDrawer expanded command editor', () => {
     setCommandDraft('echo unsaved')
     await clickBackdrop()
     expect(commandTextarea().value).toBe('echo unsaved')
+    expect(commandEditor()).not.toBeNull()
     expect(wrapper.emitted('update')).toBeUndefined()
 
     setCommandDraft(job.config.commands)
     await clickBackdrop()
-    expect(commandEditor()).toBeNull()
+    expect(commandEditor()).not.toBeNull()
+    expect(wrapper.emitted('update')).toBeUndefined()
   })
 
   it('discards the draft on Escape and returns focus to the command trigger', async () => {

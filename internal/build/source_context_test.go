@@ -133,9 +133,9 @@ func TestSourceContextRemoteRunner(t *testing.T) {
 	for _, cmd := range target.cmds {
 		if len(cmd) > 1 && cmd[0] == "docker" && cmd[1] == "run" {
 			found = true
-			joined := strings.Join(cmd, " ")
-			if !strings.Contains(joined, "CI_COMMIT_SHA="+checkoutTestSHA) || !strings.Contains(joined, "CI_COMMIT_ID="+checkoutTestSHA[:7]) || !strings.Contains(joined, "CI_COMMIT_REF_NAME=main") {
-				t.Fatalf("missing source env %v", cmd)
+			envFile := remoteDockerRunEnvFile(t, target, cmd)
+			if !strings.Contains(envFile, "CI_COMMIT_SHA="+checkoutTestSHA) || !strings.Contains(envFile, "CI_COMMIT_ID="+checkoutTestSHA[:7]) || !strings.Contains(envFile, "CI_COMMIT_REF_NAME=main") {
+				t.Fatalf("missing source env in %q (cmd %v)", envFile, cmd)
 			}
 		}
 	}

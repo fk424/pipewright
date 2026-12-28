@@ -83,6 +83,9 @@ func TestSettingsGetLazyDefault(t *testing.T) {
 	if st.Build.DockerfilePath != defaultDockerfilePath {
 		t.Fatalf("默认 Dockerfile 路径 = %q", st.Build.DockerfilePath)
 	}
+	if st.Build.DefaultImage != DefaultExecutionImage {
+		t.Fatalf("默认执行镜像 = %q, want %q", st.Build.DefaultImage, DefaultExecutionImage)
+	}
 	if st.Build.ArtifactType != ArtifactImage {
 		t.Fatalf("默认产物应为 image, got %q", st.Build.ArtifactType)
 	}
@@ -151,6 +154,46 @@ func TestSettingsSaveBuildModelToggleRoundTrip(t *testing.T) {
 	}
 	if st2.Build.Model != BuildModelDockerfile || st2.Build.DockerfilePath != defaultDockerfilePath {
 		t.Fatalf("模型 A 切换失败: %+v", st2.Build)
+	}
+}
+
+func TestSettingsSaveDefaultImageRoundTrip(t *testing.T) {
+	svc, _, _, _, projID := newSettingsSvc(t)
+	ctx := context.Background()
+
+	st, err := svc.Save(ctx, projID, SettingsInput{Build: BuildConfig{
+		Model: BuildModelDockerfile, ArtifactType: ArtifactImage, DefaultImage: " node:20 ",
+	}})
+	if err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if st.Build.DefaultImage != "node:20" {
+		t.Fatalf("DefaultImage = %q, want node:20", st.Build.DefaultImage)
+	}
+
+	st2, err := svc.Save(ctx, projID, SettingsInput{Build: BuildConfig{
+		Model: BuildModelDockerfile, ArtifactType: ArtifactImage, DefaultImage: "",
+	}})
+	if err != nil {
+		t.Fatalf("Save empty default image: %v", err)
+	}
+	if st2.Build.DefaultImage != DefaultExecutionImage {
+		t.Fatalf("empty DefaultImage = %q, want platform default %q", st2.Build.DefaultImage, DefaultExecutionImage)
+	}
+}
+
+func TestEffectiveScriptImage(t *testing.T) {
+	settings := &Settings{Build: BuildConfig{DefaultImage: "golang:1.23"}}
+	if got := EffectiveScriptImage("node:20", settings); got != "node:20" {
+		t.Fatalf("explicit image = %q, want node:20", got)
+	}
+	for _, explicit := range []string{"", "   "} {
+		if got := EffectiveScriptImage(explicit, settings); got != "golang:1.23" {
+			t.Fatalf("empty image = %q, want project default", got)
+		}
+	}
+	if got := EffectiveScriptImage("", nil); got != DefaultExecutionImage {
+		t.Fatalf("nil settings image = %q, want platform default", got)
 	}
 }
 
