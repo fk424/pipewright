@@ -17,6 +17,7 @@ type credentialDTO struct {
 	ID          string           `json:"id"`
 	Name        string           `json:"name"`
 	Type        string           `json:"type"`
+	Provider    string           `json:"provider,omitempty"`
 	Scope       string           `json:"scope"`
 	Username    string           `json:"username"`
 	MaskedValue string           `json:"maskedValue"`
@@ -36,6 +37,7 @@ func toDTO(c *vault.Credential) credentialDTO {
 		ID:          c.ID,
 		Name:        c.Name,
 		Type:        c.Type,
+		Provider:    c.Provider,
 		Scope:       c.Scope,
 		Username:    c.Username,
 		MaskedValue: c.MaskedValue,
@@ -74,6 +76,8 @@ func writeVaultError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "invalid_credential", "凭据类型非法")
 	case errors.Is(err, vault.ErrEmptySecret):
 		writeError(w, http.StatusBadRequest, "invalid_credential", "secret 不能为空")
+	case errors.Is(err, vault.ErrEmptyUsername):
+		writeError(w, http.StatusBadRequest, "invalid_credential", "AccessKey ID 不能为空")
 	case errors.Is(err, vault.ErrEmptyName):
 		writeError(w, http.StatusBadRequest, "invalid_credential", "name 不能为空")
 	case errors.Is(err, vault.ErrInvalidUsername):
@@ -119,6 +123,7 @@ func makeCreateCredentialHandler(v vault.Vault, aud audit.Recorder) http.Handler
 		var req struct {
 			Name     string  `json:"name"`
 			Type     string  `json:"type"`
+			Provider string  `json:"provider"`
 			Scope    string  `json:"scope"`
 			Username *string `json:"username"`
 			Secret   string  `json:"secret"`
@@ -134,6 +139,7 @@ func makeCreateCredentialHandler(v vault.Vault, aud audit.Recorder) http.Handler
 		cred, err := vault.WithContext(r.Context(), v).Create(vault.CreateInput{
 			Name:             req.Name,
 			Type:             req.Type,
+			Provider:         req.Provider,
 			Scope:            req.Scope,
 			Username:         username,
 			UsernameProvided: req.Username != nil,

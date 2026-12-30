@@ -158,6 +158,23 @@ func exitCodeOf(err error) int {
 // The zero value inherits the image entrypoint; only explicit script execution clears it.
 type ToolchainRunOptions struct {
 	ClearEntrypoint bool
+	// DockerCLI mounts the host Docker socket into the execution container.
+	// This is used when a stage execution image performs docker build commands.
+	DockerCLI bool
+	Stdin     string
+}
+
+// ExecutionImageDriver can run Docker build inside the stage execution image.
+// The base Driver remains compatible with existing test and remote drivers.
+type ExecutionImageDriver interface {
+	BuildInImage(ctx context.Context, image, workspace, contextDir, dockerfile, localTag string, buildArgs, secretArgs []string, onLine func(string, string)) (int, error)
+	PushInImage(ctx context.Context, image, workspace, localTag, registryHost, remoteTag, username, password string, onLine func(string, string)) (int, error)
+}
+
+// SourceCheckoutDriver performs repository checkout inside the selected
+// execution image. The workspace remains owned by the stage executor.
+type SourceCheckoutDriver interface {
+	CloneInImage(ctx context.Context, image, repoURL, username, token, branch, commit, destination string) (*CloneResolved, error)
 }
 
 type Driver interface {

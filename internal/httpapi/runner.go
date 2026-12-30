@@ -3,12 +3,12 @@ package httpapi
 import (
 	"encoding/json"
 	"errors"
-	"github.com/huangchengsir/pipewright/internal/tenancy"
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/huangchengsir/pipewright/internal/audit"
 	"github.com/huangchengsir/pipewright/internal/runner"
+	"github.com/huangchengsir/pipewright/internal/tenancy"
 )
 
 // runner.go 暴露项目「远程构建 runner」配置端点(FR-8-14 远程 runner 池续):
@@ -20,6 +20,9 @@ import (
 
 type runnerDTO struct {
 	RunnerServerID string `json:"runnerServerId"`
+	ResourceType   string `json:"resourceType"`
+	ResourceID     string `json:"resourceId"`
+	StorageMode    string `json:"storageMode"`
 }
 
 func writeRunnerError(w http.ResponseWriter, err error) {
@@ -48,7 +51,7 @@ func makeGetRunnerHandler(svc runner.Service) http.HandlerFunc {
 			writeRunnerError(w, err)
 			return
 		}
-		writeJSON(w, http.StatusOK, runnerDTO{RunnerServerID: cfg.RunnerServerID})
+		writeJSON(w, http.StatusOK, runnerDTO{RunnerServerID: cfg.RunnerServerID, ResourceType: cfg.ResourceType, ResourceID: cfg.ResourceID, StorageMode: cfg.StorageMode})
 	}
 }
 
@@ -65,7 +68,13 @@ func makeSaveRunnerHandler(svc runner.Service, aud audit.Recorder) http.HandlerF
 			writeError(w, http.StatusBadRequest, "bad_request", "请求体格式错误")
 			return
 		}
-		cfg, err := svc.Save(r.Context(), id, req.RunnerServerID)
+		var cfg *runner.Config
+		var err error
+		if req.ResourceType != "" || req.ResourceID != "" || req.StorageMode != "" {
+			cfg, err = svc.SaveResourceWithStorage(r.Context(), id, req.RunnerServerID, req.ResourceType, req.ResourceID, req.StorageMode)
+		} else {
+			cfg, err = svc.Save(r.Context(), id, req.RunnerServerID)
+		}
 		if err != nil {
 			writeRunnerError(w, err)
 			return
@@ -75,9 +84,9 @@ func makeSaveRunnerHandler(svc runner.Service, aud audit.Recorder) http.HandlerF
 			Action:     audit.ActionProjectUpdate,
 			TargetType: audit.TargetProject,
 			TargetID:   id,
-			Detail:     map[string]any{"runnerServerId": cfg.RunnerServerID},
+			Detail:     map[string]any{"runnerServerId": cfg.RunnerServerID, "resourceType": cfg.ResourceType, "resourceId": cfg.ResourceID},
 			IP:         clientIP(r),
 		})
-		writeJSON(w, http.StatusOK, runnerDTO{RunnerServerID: cfg.RunnerServerID})
+		writeJSON(w, http.StatusOK, runnerDTO{RunnerServerID: cfg.RunnerServerID, ResourceType: cfg.ResourceType, ResourceID: cfg.ResourceID, StorageMode: cfg.StorageMode})
 	}
 }

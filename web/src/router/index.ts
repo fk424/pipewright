@@ -42,6 +42,7 @@ const MCPConfigMaintenance = () => import('../views/MCPConfigMaintenance.vue')
 // Story 4-1: target server registry + shared SSH layer (FR-14)
 const SettingsServers = () => import('../views/settings/SettingsServers.vue')
 const SettingsDocker = () => import('../views/settings/SettingsDocker.vue')
+const SettingsECI = () => import('../views/settings/SettingsECI.vue')
 // Story 5-1: notification channels (FR-19)
 const SettingsNotifications = () => import('../views/settings/SettingsNotifications.vue')
 // Story 7-5: diagnosis feedback-loop stats (FR-26)
@@ -169,6 +170,7 @@ const router = createRouter({
             // Story 4-1: target servers + shared SSH layer (FR-14)
             { path: 'servers', name: 'settings-servers', component: SettingsServers, meta: { title: '服务器' } },
             { path: 'docker', name: 'settings-docker', component: SettingsDocker, meta: { title: 'Docker' } },
+            { path: 'eci', name: 'settings-eci', component: SettingsECI, meta: { title: '阿里云 ECI' } },
             // Story 7-5: diagnosis feedback-loop stats (FR-26)
             { path: 'diagnosis-stats', name: 'settings-diagnosis-stats', component: SettingsDiagnosisStats, meta: { title: '诊断统计' } },
           ],

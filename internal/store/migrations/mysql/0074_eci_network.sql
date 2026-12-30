@@ -1,0 +1,4 @@
+ALTER TABLE eci_connections ADD COLUMN credential_id VARCHAR(191) NOT NULL DEFAULT '';
+ALTER TABLE eci_connections ADD COLUMN vpc_id VARCHAR(191) NOT NULL DEFAULT '';
+ALTER TABLE eci_connections ADD COLUMN vswitch_id VARCHAR(191) NOT NULL DEFAULT '';
+ALTER TABLE eci_connections ADD COLUMN security_group_id VARCHAR(191) NOT NULL DEFAULT '';

@@ -89,6 +89,7 @@ type Stage struct {
 	ID             string   `json:"id"`
 	Name           string   `json:"name"`
 	Kind           string   `json:"kind"`
+	Image          string   `json:"image,omitempty"`
 	Needs          []string `json:"needs,omitempty"`
 	AllowFailure   bool     `json:"allowFailure,omitempty"`
 	When           When     `json:"when,omitempty"`
@@ -113,6 +114,7 @@ type Stage struct {
 
 // Spec 是流水线编排声明式配置(阶段集合)。
 type Spec struct {
+	Image  string  `json:"image,omitempty"`
 	Stages []Stage `json:"stages"`
 }
 
@@ -457,7 +459,7 @@ func defaultSpec(sourceSummary string) Spec {
 // normalizeSpec 校验并规范化 spec:trim 各字段、补空 id(uuid)、Config nil 补 {}、
 // 校验阶段名非空 / kind 枚举 / 任务名非空 / type 非空 / stage+job id 全局不重复。
 func normalizeSpec(in Spec) (Spec, error) {
-	out := Spec{Stages: make([]Stage, 0, len(in.Stages))}
+	out := Spec{Image: strings.TrimSpace(in.Image), Stages: make([]Stage, 0, len(in.Stages))}
 	seen := make(map[string]struct{})
 
 	for _, st := range in.Stages {
@@ -538,7 +540,11 @@ func normalizeSpec(in Spec) (Spec, error) {
 			return Spec{}, serr
 		}
 
-		out.Stages = append(out.Stages, Stage{ID: stageID, Name: name, Kind: kind, Needs: needs, AllowFailure: st.AllowFailure, When: normalizeWhen(st.When), Gate: st.Gate, Matrix: matrix, Post: post, Services: services, Jobs: jobs})
+		stageImage := strings.TrimSpace(st.Image)
+		if stageImage == "" {
+			stageImage = out.Image
+		}
+		out.Stages = append(out.Stages, Stage{ID: stageID, Name: name, Kind: kind, Image: stageImage, Needs: needs, AllowFailure: st.AllowFailure, When: normalizeWhen(st.When), Gate: st.Gate, Matrix: matrix, Post: post, Services: services, Jobs: jobs})
 	}
 
 	// 源阶段不变式:流水线必须恰有一个 source 阶段(引用项目仓库)。前端不渲染删源阶段的入口,
@@ -674,13 +680,15 @@ func isValidKind(kind string) bool {
 // yamlSpec / yamlStage / yamlJob 是 YAML 渲染用的稳定形状(确定性字段顺序;
 // 仅用于展示/导出,与持久化 JSON 解耦)。
 type yamlSpec struct {
+	Image  string      `yaml:"image,omitempty"`
 	Stages []yamlStage `yaml:"stages"`
 }
 
 type yamlStage struct {
-	Name string    `yaml:"name"`
-	Kind string    `yaml:"kind"`
-	Jobs []yamlJob `yaml:"jobs"`
+	Name  string    `yaml:"name"`
+	Kind  string    `yaml:"kind"`
+	Image string    `yaml:"image,omitempty"`
+	Jobs  []yamlJob `yaml:"jobs"`
 }
 
 type yamlJob struct {
@@ -692,7 +700,7 @@ type yamlJob struct {
 
 // renderYAML 把 spec 渲染为确定性 YAML 文本(供"查看源码"/导出)。
 func renderYAML(spec Spec) (string, error) {
-	ys := yamlSpec{Stages: make([]yamlStage, 0, len(spec.Stages))}
+	ys := yamlSpec{Image: strings.TrimSpace(spec.Image), Stages: make([]yamlStage, 0, len(spec.Stages))}
 	for _, st := range spec.Stages {
 		jobs := make([]yamlJob, 0, len(st.Jobs))
 		for _, jb := range st.Jobs {
@@ -707,7 +715,7 @@ func renderYAML(spec Spec) (string, error) {
 				Config:  cfg,
 			})
 		}
-		ys.Stages = append(ys.Stages, yamlStage{Name: st.Name, Kind: st.Kind, Jobs: jobs})
+		ys.Stages = append(ys.Stages, yamlStage{Name: st.Name, Kind: st.Kind, Image: strings.TrimSpace(st.Image), Jobs: jobs})
 	}
 	out, err := yaml.Marshal(ys)
 	if err != nil {

@@ -12,12 +12,21 @@ import { http, type HttpOptions } from './http'
 
 export interface RunnerConfig {
   runnerServerId: string
+  resourceType: '' | 'docker' | 'eci' | 'kubernetes'
+  resourceId: string
+  storageMode: 'empty_dir' | 'nas'
 }
 
 export async function getRunner(projectId: string, options:HttpOptions={}): Promise<RunnerConfig> {
   return http.get<RunnerConfig>(`/api/projects/${projectId}/runner`,{...options,throwOnUnauthorized:true})
 }
 
-export async function saveRunner(projectId: string, runnerServerId: string, expectedRevision?: string, options:HttpOptions={}): Promise<RunnerConfig> {
-  return http.put<RunnerConfig>(`/api/projects/${projectId}/runner`, { runnerServerId }, configWriteOptions(expectedRevision,{...options,throwOnUnauthorized:true}))
+export async function saveRunner(projectId: string, runnerServerId: string, expectedRevision?: string, options:HttpOptions={}, resourceType: RunnerConfig['resourceType'] = '', resourceId = '', storageMode: RunnerConfig['storageMode'] = 'empty_dir'): Promise<RunnerConfig> {
+  const body: { runnerServerId: string; resourceType?: RunnerConfig['resourceType']; resourceId?: string; storageMode?: RunnerConfig['storageMode'] } = { runnerServerId }
+  if (resourceType || resourceId) {
+    body.resourceType = resourceType
+    body.resourceId = resourceId
+    body.storageMode = storageMode
+  }
+  return http.put<RunnerConfig>(`/api/projects/${projectId}/runner`, body, configWriteOptions(expectedRevision,{...options,throwOnUnauthorized:true}))
 }

@@ -7,7 +7,10 @@
  */
 import { computed, ref, onMounted, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getRunner, saveRunner } from '../api/runner'
+import { getRunner, saveRunner, type RunnerConfig } from '../api/runner'
+import { listDockerConnections, type DockerConnection } from '../api/docker'
+import { listECIConnections, type ECIConnection } from '../api/eci'
+import { kubeAPI, type KubeConnection } from '../api/kubernetes'
 import { listServers, type Server } from '../api/servers'
 import { HttpError } from '../api/http'
 import {useAuthorizedRequestScope} from '../composables/useAuthorizedRequestScope'
@@ -26,6 +29,12 @@ const loadError = ref('')
 
 const servers = ref<Server[]>([])
 const selected = ref('') // '' = 本地构建
+const resourceType = ref<RunnerConfig['resourceType']>('')
+const resourceId = ref('')
+const storageMode = ref<RunnerConfig['storageMode']>('empty_dir')
+const dockerConnections = ref<DockerConnection[]>([])
+const eciConnections = ref<ECIConnection[]>([])
+const kubeConnections = ref<KubeConnection[]>([])
 const saveSubmitting = ref(false)
 const saveBanner = ref('')
 const saveSuccess = ref(false)
@@ -47,12 +56,22 @@ async function load(): Promise<void> {
   if (!initial) loadState.value = 'loading'
   loadError.value = ''
   try {
-    const [cfg, srv] = await scope.run(()=>Promise.all([getRunner(id,scope.requestOptions), listServers(scope.requestOptions)]))
+    const [cfg, srv, docker, eci, kube] = await scope.run(()=>Promise.all([
+      getRunner(id,scope.requestOptions), listServers(scope.requestOptions),
+      listDockerConnections(scope.requestOptions), listECIConnections(scope.requestOptions),
+      kubeAPI.connections(undefined, scope.requestOptions),
+    ]))
     if (!scope.active() || id !== props.projectId || generation !== loadGeneration) return
     if (initial && !revisionSync.canAcceptInitialRead()) return
     configRevision.value = configRevisionOf(cfg)
     selected.value = cfg.runnerServerId
+    resourceType.value = cfg.resourceType || ''
+    resourceId.value = cfg.resourceId || ''
+    storageMode.value = cfg.storageMode || 'empty_dir'
     servers.value = srv
+    dockerConnections.value = docker
+    eciConnections.value = eci
+    kubeConnections.value = kube
     loadState.value = 'idle'
   } catch (err) {
     if (!scope.active() || id !== props.projectId || generation !== loadGeneration) return
@@ -70,11 +89,22 @@ async function handleSave(): Promise<void> {
   saveSuccess.value = false
   saveSubmitting.value = true
   try {
-    const cfg = await scope.run(()=>saveRunner(id, selected.value, configRevision.value,scope.requestOptions))
+    const cfg = await scope.run(()=>saveRunner(
+      id,
+      selected.value,
+      configRevision.value,
+      scope.requestOptions,
+      resourceType.value,
+      selected.value ? '' : resourceId.value,
+      storageMode.value,
+    ))
     if (!scope.active() || id !== props.projectId) return
     revisionSync.committed(previousRevision, cfg, id)
     configRevision.value = configRevisionOf(cfg)
     selected.value = cfg.runnerServerId
+    resourceType.value = cfg.resourceType || ''
+    resourceId.value = cfg.resourceId || ''
+    storageMode.value = cfg.storageMode || 'empty_dir'
     saveSuccess.value = true
     saveBanner.value = selected.value ? t('projectPanels.runner.setRemote') : t('projectPanels.runner.setLocal')
   } catch (err) {
@@ -90,10 +120,17 @@ async function handleSave(): Promise<void> {
 const edit=usePermission({action:'pipeline.edit',resourceId:props.projectId})
 const canEdit=computed(()=>edit.allowed.value)
 const scope=useAuthorizedRequestScope({action:'pipeline.read',resourceId:props.projectId},()=>{
- loadGeneration++;configRevision.value=undefined;saveBanner.value='';saveSuccess.value=false;servers.value=[];selected.value=''
+  loadGeneration++;configRevision.value=undefined;saveBanner.value='';saveSuccess.value=false;servers.value=[];selected.value='';resourceType.value='';resourceId.value='';storageMode.value='empty_dir';dockerConnections.value=[];eciConnections.value=[];kubeConnections.value=[]
 })
 const savePermission=usePermissions(()=>[{action:'pipeline.edit',resourceId:props.projectId},...(selected.value?[{action:'server.use',resourceId:selected.value}]:[])])
-const canSave=computed(()=>savePermission.allowed.value)
+const canSave=computed(()=>savePermission.allowed.value && (!!selected.value || (!!resourceType.value && !!resourceId.value)))
+const resourceOptions = computed(() => resourceType.value === 'docker' ? dockerConnections.value.map(v => ({ id: v.id, name: v.name })) : resourceType.value === 'eci' ? eciConnections.value.map(v => ({ id: v.id, name: v.name })) : kubeConnections.value.map(v => ({ id: v.id, name: v.name })))
+function handleRunnerChange(): void {
+  if (selected.value && resourceType.value === 'eci') resourceType.value = ''
+  resourceId.value = ''
+  if (resourceType.value !== 'eci') storageMode.value = 'empty_dir'
+  saveSuccess.value = false
+}
 onMounted(load)
 watch(() => props.projectId, load)
 </script>
@@ -115,10 +152,31 @@ watch(() => props.projectId, load)
       <p v-else-if="loadState === 'error'" class="runner-error" role="alert">{{ loadError }}</p>
       <template v-else>
         <label class="runner-field-label" for="runner-select">{{ t('projectPanels.runner.whereLabel') }}</label>
-        <select id="runner-select" v-model="selected" class="runner-select" @change="saveSuccess = false" :disabled="!canEdit">
+        <select id="runner-select" v-model="selected" class="runner-select" @change="handleRunnerChange" :disabled="!canEdit">
           <option value="">{{ t('projectPanels.runner.optionLocal') }}</option>
           <option v-for="s in servers" :key="s.id" :value="s.id">{{ t('projectPanels.runner.optionRemote', { name: s.name, host: s.host }) }}</option>
         </select>
+        <label class="runner-field-label" for="resource-type">构建资源类型</label>
+        <select id="resource-type" v-model="resourceType" class="runner-select" :disabled="!canEdit" @change="resourceId = ''">
+          <option value="">请选择资源类型</option>
+          <option value="docker">Docker</option>
+          <option v-if="!selected" value="eci">阿里云 ECI</option>
+          <option value="kubernetes">Kubernetes</option>
+        </select>
+        <template v-if="resourceType === 'eci'">
+          <label class="runner-field-label" for="storage-mode">共享存储</label>
+          <select id="storage-mode" v-model="storageMode" class="runner-select" :disabled="!canEdit">
+            <option value="empty_dir">EmptyDir（无共享存储）</option>
+            <option value="nas">NAS</option>
+          </select>
+        </template>
+        <template v-if="resourceType && !selected">
+          <label class="runner-field-label" for="resource-id">具体连接</label>
+          <select id="resource-id" v-model="resourceId" class="runner-select" :disabled="!canEdit || resourceOptions.length === 0" required>
+            <option value="">请选择连接</option>
+            <option v-for="option in resourceOptions" :key="option.id" :value="option.id">{{ option.name }}</option>
+          </select>
+        </template>
         <p class="runner-hint">
           {{ t('projectPanels.runner.hint') }}
         </p>

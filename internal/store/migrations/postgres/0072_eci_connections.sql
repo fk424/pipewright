@@ -1,0 +1,11 @@
+CREATE TABLE IF NOT EXISTS eci_connections (
+    id VARCHAR(191) PRIMARY KEY,
+    name VARCHAR(120) NOT NULL,
+    region VARCHAR(120) NOT NULL,
+    command VARCHAR(512) NOT NULL,
+    enabled BOOLEAN NOT NULL DEFAULT TRUE,
+    is_default BOOLEAN NOT NULL DEFAULT FALSE,
+    revision BIGINT NOT NULL DEFAULT 1,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL
+);

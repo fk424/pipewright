@@ -29,6 +29,9 @@ var (
 type Config struct {
 	ProjectID      string
 	RunnerServerID string
+	ResourceType   string
+	ResourceID     string
+	StorageMode    string
 }
 
 // ServerExister 抽象「校验服务器是否存在」(target.Service 即满足;避免 runner 直依赖 target)。
@@ -42,6 +45,8 @@ type Service interface {
 	Get(ctx context.Context, projectID string) (*Config, error)
 	// Save 设/清某项目的 runner 服务器(空串 = 清,回本地构建)。非空时校验项目与服务器都存在。
 	Save(ctx context.Context, projectID, runnerServerID string) (*Config, error)
+	SaveResource(ctx context.Context, projectID, runnerServerID, resourceType, resourceID string) (*Config, error)
+	SaveResourceWithStorage(ctx context.Context, projectID, runnerServerID, resourceType, resourceID, storageMode string) (*Config, error)
 	// RunnerFor 取某项目的远程 runner 服务器 id(无 → "", false),供构建派发快速判定。
 	RunnerFor(ctx context.Context, projectID string) (string, bool)
 }
@@ -58,9 +63,10 @@ func New(db *sql.DB, servers ServerExister) Service {
 
 func (s *service) get(ctx context.Context, projectID string) (*Config, error) {
 	cfg := &Config{ProjectID: projectID}
-	row := configstate.Queryer(ctx, s.db).QueryRowContext(ctx, `SELECT runner_server_id FROM project_runners WHERE project_id = ?`, projectID)
-	switch err := row.Scan(&cfg.RunnerServerID); {
+	row := configstate.Queryer(ctx, s.db).QueryRowContext(ctx, `SELECT runner_server_id,resource_type,resource_id,storage_mode FROM project_runners WHERE project_id = ?`, projectID)
+	switch err := row.Scan(&cfg.RunnerServerID, &cfg.ResourceType, &cfg.ResourceID, &cfg.StorageMode); {
 	case errors.Is(err, sql.ErrNoRows):
+		cfg.StorageMode = "empty_dir"
 		return cfg, nil // 无配置 = 本地构建
 	case err != nil:
 		return nil, err
@@ -70,6 +76,44 @@ func (s *service) get(ctx context.Context, projectID string) (*Config, error) {
 
 func (s *service) save(ctx context.Context, projectID, runnerServerID string) (*Config, error) {
 	runnerServerID = strings.TrimSpace(runnerServerID)
+	return s.saveSelection(ctx, projectID, runnerServerID, "", "")
+}
+
+func (s *service) SaveResource(ctx context.Context, projectID, runnerServerID, resourceType, resourceID string) (*Config, error) {
+	return s.SaveResourceWithStorage(ctx, projectID, runnerServerID, resourceType, resourceID, "empty_dir")
+}
+
+func (s *service) SaveResourceWithStorage(ctx context.Context, projectID, runnerServerID, resourceType, resourceID, storageMode string) (*Config, error) {
+	runnerServerID = strings.TrimSpace(runnerServerID)
+	resourceType = strings.TrimSpace(resourceType)
+	resourceID = strings.TrimSpace(resourceID)
+	if resourceType != "" && resourceType != "docker" && resourceType != "eci" && resourceType != "kubernetes" {
+		return nil, errors.New("runner: invalid resource type")
+	}
+	if runnerServerID != "" && resourceType == "eci" {
+		return nil, errors.New("runner: eci is not supported by remote runners")
+	}
+	if runnerServerID == "" && resourceType != "" && resourceID == "" {
+		return nil, errors.New("runner: resource id required")
+	}
+	if runnerServerID != "" {
+		resourceID = ""
+	}
+	storageMode = strings.TrimSpace(storageMode)
+	if storageMode != "empty_dir" && storageMode != "nas" {
+		return nil, errors.New("runner: invalid storage mode")
+	}
+	if resourceType != "eci" {
+		storageMode = "empty_dir"
+	}
+	return s.saveSelection(ctx, projectID, runnerServerID, resourceType, resourceID, storageMode)
+}
+
+func (s *service) saveSelection(ctx context.Context, projectID, runnerServerID, resourceType, resourceID string, storageMode ...string) (*Config, error) {
+	mode := "empty_dir"
+	if len(storageMode) > 0 && storageMode[0] != "" {
+		mode = storageMode[0]
+	}
 
 	// 校验项目存在。
 	var exists int
@@ -87,9 +131,9 @@ func (s *service) save(ctx context.Context, projectID, runnerServerID string) (*
 	now := time.Now().UTC().Format(time.RFC3339)
 	err := configstate.MutateProject(ctx, s.db, projectID, func(txctx context.Context, q configstate.DBTX) error {
 		_, writeErr := q.ExecContext(txctx, store.InsertSQL(store.DialectOf(s.db), "project_runners",
-			[]string{"project_id", "runner_server_id", "created_at", "updated_at"}, []string{"?", "?", "?", "?"},
-			[]string{"project_id"}, []string{"runner_server_id", "updated_at"}),
-			projectID, runnerServerID, now, now)
+			[]string{"project_id", "runner_server_id", "resource_type", "resource_id", "storage_mode", "created_at", "updated_at"}, []string{"?", "?", "?", "?", "?", "?", "?"},
+			[]string{"project_id"}, []string{"runner_server_id", "resource_type", "resource_id", "storage_mode", "updated_at"}),
+			projectID, runnerServerID, resourceType, resourceID, mode, now, now)
 		return writeErr
 	})
 	if errors.Is(err, configstate.ErrNotFound) {
@@ -98,7 +142,7 @@ func (s *service) save(ctx context.Context, projectID, runnerServerID string) (*
 	if err != nil {
 		return nil, err
 	}
-	return &Config{ProjectID: projectID, RunnerServerID: runnerServerID}, nil
+	return &Config{ProjectID: projectID, RunnerServerID: runnerServerID, ResourceType: resourceType, ResourceID: resourceID, StorageMode: mode}, nil
 }
 
 func (s *service) RunnerFor(ctx context.Context, projectID string) (string, bool) {

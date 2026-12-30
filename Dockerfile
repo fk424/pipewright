@@ -10,6 +10,20 @@ RUN npm config set registry https://registry.npmmirror.com && npm ci
 COPY web/ ./
 RUN npm run build
 
+# ---- eci-cli 静态构建 ----
+# 使用源码构建，避免把依赖 glibc 的本地预编译二进制带入 Alpine 镜像。
+FROM golang:1.26.11-alpine AS eci-build
+ENV CGO_ENABLED=0 \
+    GOOS=linux \
+    GOPROXY=https://goproxy.cn,direct \
+    GOSUMDB=off \
+    GOTOOLCHAIN=local
+WORKDIR /eci
+COPY --from=eci go.mod go.sum ./
+RUN go mod download
+COPY --from=eci . ./
+RUN go build -trimpath -ldflags "-s -w" -o /eci-cli .
+
 # ---- Go 静态构建 ----
 FROM golang:1.26.11-alpine AS build
 ENV CGO_ENABLED=0 \
@@ -36,8 +50,9 @@ RUN mkdir -p /data
 
 # ---- 运行镜像 ----
 FROM alpine:3.24
-RUN apk add --no-cache ca-certificates git openssh-client docker-cli docker-cli-buildx kubectl
+RUN apk add --no-cache ca-certificates git openssh-client docker-cli docker-cli-buildx kubectl nfs-utils
 COPY --from=build /pipewright /pipewright
+COPY --from=eci-build --chmod=755 /eci-cli /usr/local/bin/eci-cli
 COPY --from=build /app/LICENSE /app/THIRD_PARTY_NOTICES /licenses/
 COPY --from=build --chown=65532:65532 /data /data
 # 工作目录设为 /data:sqlite(pipewright.db)与相对路径产物默认落此,持久化卷一挂即生效。

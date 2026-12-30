@@ -168,11 +168,6 @@ func NewStageExecutorWithRunner(b *Builder, reportSink TestReportSink, lookup Ru
 	}
 	if lookup == nil || tgt == nil {
 		return func(ctx context.Context, r *run.Run, stage pipeline.Stage, rep dagrun.StageReporter) error {
-			if hasGitSourceJob(stage) {
-				log.Printf("[source-route] run=%s stage=%s remote source unavailable: runner lookup or target is nil", r.ID, stage.ID)
-				_ = rep.Log(ctx, streamStderr, "source stage requires a configured remote Runner; controller checkout is disabled")
-				return run.ErrSourceUnavailable
-			}
 			if kubernetesStage(stage) {
 				return local(ctx, r, stage, rep)
 			}
@@ -272,9 +267,7 @@ func NewStageExecutorWithRunner(b *Builder, reportSink TestReportSink, lookup Ru
 			return remote(rep)
 		}
 		if sourceStage {
-			log.Printf("[source-route] run=%s stage=%s remote source unavailable: project=%s ok=%t server=%q", r.ID, stage.ID, r.ProjectID, ok, strings.TrimSpace(serverID))
-			_ = rep.Log(ctx, streamStderr, "source stage has no usable remote Runner; controller checkout is disabled")
-			return run.ErrSourceUnavailable
+			log.Printf("[source-route] run=%s stage=%s no remote Runner; using local execution image", r.ID, stage.ID)
 		}
 		log.Printf("[runner] project=%s stage=%s no remote runner (ok=%t server=%q)", r.ProjectID, stage.ID, ok, strings.TrimSpace(serverID))
 		_ = rep.Log(ctx, streamStdout, fmt.Sprintf("· 项目 %s 未绑定可用远程 Runner，使用中控本地执行路径", r.ProjectID))
@@ -289,6 +282,14 @@ func hasGitSourceJob(stage pipeline.Stage) bool {
 		}
 	}
 	return false
+}
+
+func cloneJobConfig(in map[string]any) map[string]any {
+	out := make(map[string]any, len(in)+1)
+	for key, value := range in {
+		out[key] = value
+	}
+	return out
 }
 
 // remoteRunnerStage reports whether a stage contains work owned by the
@@ -395,10 +396,21 @@ func (b *Builder) runStageRemote(ctx context.Context, r *run.Run, stage pipeline
 		if err := rep.JobRunning(ctx, sourceJob.ID); err != nil {
 			return err
 		}
+		// checkoutRemoteSource accepts the resolved image through this private
+		// transport field; pipeline image remains separate from job config.
+		checkoutJob := *sourceJob
+		checkoutJob.Config = cloneJobConfig(sourceJob.Config)
+		if image := strings.TrimSpace(stage.Image); image != "" {
+			checkoutJob.Config["image"] = image
+		} else if image := strings.TrimSpace(cfgString(sourceJob.Config, "image")); image != "" {
+			// Compatibility for older source definitions. New pipeline YAML should
+			// place this value on the pipeline or stage.
+			checkoutJob.Config["image"] = image
+		}
 		// A remote source job always checks out on the Runner. SourceContext is
 		// an optional metadata contract, not a switch that controls checkout.
 		log.Printf("[runner] project=%s stage=%s source checkout on remote server=%s", r.ProjectID, stage.ID, serverID)
-		if err := b.checkoutRemoteSource(ctx, r, sourceJob, serverID, tgt, remoteWS, rep); err != nil {
+		if err := b.checkoutRemoteSource(ctx, r, &checkoutJob, serverID, tgt, remoteWS, rep); err != nil {
 			_ = rep.JobDone(context.WithoutCancel(ctx), sourceJob.ID, run.StepFailed)
 			if errors.Is(ctx.Err(), context.Canceled) {
 				return run.ErrCanceled
@@ -499,7 +511,7 @@ func (b *Builder) runStageRemote(ctx context.Context, r *run.Run, stage pipeline
 			return err
 		}
 		jrep := imageRep.JobReporter(jb.ID)
-		err := remoteBuilder.runBuildImageJob(ctx, &reporterSink{rep: jrep}, jrep, jb, stage.Name, proj, settings, r.Trigger.ResolvedEnvironment, r.Trigger.Branch, remoteWS, commitTag, len(pushImageJobs) > 0, imageJobLocalTag(proj, r.ID, stage.ID, jb.ID, commitTag), stage.ID)
+		err := remoteBuilder.runBuildImageJob(ctx, &reporterSink{rep: jrep}, jrep, jb, stage.Name, proj, settings, r.Trigger.ResolvedEnvironment, r.Trigger.Branch, remoteWS, commitTag, len(pushImageJobs) > 0, imageJobLocalTag(proj, r.ID, stage.ID, jb.ID, commitTag), stage.ID, pipeline.EffectiveScriptImage(stage.Image, settings))
 		if err != nil {
 			if finishErr := imageRep.JobDone(context.WithoutCancel(ctx), jb.ID, run.StepFailed); finishErr != nil {
 				return errors.Join(err, finishErr)
@@ -517,7 +529,7 @@ func (b *Builder) runStageRemote(ctx context.Context, r *run.Run, stage pipeline
 		if err := imageRep.JobRunning(ctx, jb.ID); err != nil {
 			return err
 		}
-		err := remoteBuilder.runPushImageJob(ctx, r, stage, jb, imageRep.JobReporter(jb.ID), proj, settings, images)
+		err := remoteBuilder.runPushImageJob(ctx, r, stage, jb, imageRep.JobReporter(jb.ID), proj, settings, images, pipeline.EffectiveScriptImage(stage.Image, settings))
 		if err != nil {
 			if finishErr := imageRep.JobDone(context.WithoutCancel(ctx), jb.ID, run.StepFailed); finishErr != nil {
 				return errors.Join(err, finishErr)

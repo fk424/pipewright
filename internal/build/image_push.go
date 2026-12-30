@@ -172,7 +172,7 @@ func resolveImagePushTarget(cfg map[string]any, registry *pipeline.ImageRegistry
 	return imagePushTarget{host: host, reference: host + "/" + name + ":" + tag, credentialID: cred}, nil
 }
 
-func (b *Builder) pushImageTarget(ctx context.Context, sink run.StepSink, ordinal int, local string, target imagePushTarget) (string, string, error) {
+func (b *Builder) pushImageTarget(ctx context.Context, sink run.StepSink, ordinal int, local string, target imagePushTarget, executionImage ...string) (string, string, error) {
 	if ctx.Err() != nil {
 		return "", "", run.ErrCanceled
 	}
@@ -190,7 +190,8 @@ func (b *Builder) pushImageTarget(ctx context.Context, sink run.StepSink, ordina
 	}
 	onLine := b.lineSink(sink, ordinal)
 	var user, pass string
-	if target.credentialID != "" {
+	useExecutionImage := len(executionImage) > 0 && strings.TrimSpace(executionImage[0]) != ""
+	if target.credentialID != "" && !useExecutionImage {
 		if b.vault == nil {
 			return "", "", errors.New("registry credential unavailable")
 		}
@@ -224,6 +225,37 @@ func (b *Builder) pushImageTarget(ctx context.Context, sink run.StepSink, ordina
 				return "", "", errors.New("registry login transport failed")
 			}
 			return "", "", errors.New("registry login failed")
+		}
+	}
+	if len(executionImage) > 0 && strings.TrimSpace(executionImage[0]) != "" {
+		if execution, ok := b.driver.(ExecutionImageDriver); ok {
+			var user, pass string
+			if target.credentialID != "" {
+				if b.vault == nil {
+					return "", "", errors.New("registry credential unavailable")
+				}
+				plain, err := vault.Use(ctx, b.vault, target.credentialID)
+				if err != nil {
+					return "", "", errors.New("registry credential unavailable")
+				}
+				user, pass, _ = strings.Cut(plain, ":")
+				if user == "" || pass == "" {
+					return "", "", errors.New("registry credential requires username and password")
+				}
+			}
+			workspace := "/tmp"
+			if len(executionImage) > 1 && strings.TrimSpace(executionImage[1]) != "" {
+				workspace = executionImage[1]
+			}
+			code, err := execution.PushInImage(ctx, executionImage[0], workspace, local, target.host, target.reference, user, pass, onLine)
+			if err != nil || code != 0 {
+				return "", "", errors.New("image push failed")
+			}
+			digest, _, err := b.driver.InspectImage(ctx, target.reference)
+			if err != nil {
+				return "", "", err
+			}
+			return target.reference, digest, nil
 		}
 	}
 	if ctx.Err() != nil {
@@ -370,7 +402,7 @@ func pushImageSourceJobs(stage pipeline.Stage, job pipeline.Job) map[string]bool
 	return found
 }
 
-func (b *Builder) runPushImageJob(ctx context.Context, r *run.Run, stage pipeline.Stage, job pipeline.Job, rep dagrun.StageReporter, proj *project.Project, settings *pipeline.Settings, images *stageImageArtifacts) error {
+func (b *Builder) runPushImageJob(ctx context.Context, r *run.Run, stage pipeline.Stage, job pipeline.Job, rep dagrun.StageReporter, proj *project.Project, settings *pipeline.Settings, images *stageImageArtifacts, executionImage ...string) error {
 	if ctx.Err() != nil {
 		return run.ErrCanceled
 	}
@@ -447,7 +479,7 @@ func (b *Builder) runPushImageJob(ctx context.Context, r *run.Run, stage pipelin
 	target, err := resolveImagePushTarget(job.Config, b.resolveRegistry(settings, r.Trigger.ResolvedEnvironment), proj, commit, r.CreatedAt)
 	if err == nil {
 		var remote, digest string
-		remote, digest, err = b.pushImageTarget(ctx, &reporterSink{rep: rep}, 0, local, target)
+		remote, digest, err = b.pushImageTarget(ctx, &reporterSink{rep: rep}, 0, local, target, executionImage...)
 		if err == nil {
 			meta := make(map[string]any, len(source.Metadata)+5)
 			for k, v := range source.Metadata {

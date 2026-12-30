@@ -38,12 +38,10 @@ const SchemaVersion = 1
 var ErrParse = errors.New("pipelineyaml: invalid .pipewright.yml")
 
 // 脚本步骤在 Job.Config 内的约定键(**与前端 jobConfigSchema 的 script 任务严格对齐**)。
-//   - configKeyImage:构建镜像(单值字符串)。
 //   - configKeyCommands:多行命令拼成单个换行连接串(画布 textarea 即如此存,保序)。
 //   - configKeyEnv:非 secret 明文 env(JSON 对象编码进单值)。
 //   - configKeyWorkDir:容器内相对工作目录(驼峰,画布约定)。
 const (
-	configKeyImage    = "image"
 	configKeyCommands = "commands"
 	configKeyEnv      = "env"
 	configKeyWorkDir  = "workDir"
@@ -53,6 +51,7 @@ const (
 
 type doc struct {
 	Version int         `yaml:"version,omitempty"`
+	Image   string      `yaml:"image,omitempty"`
 	Stages  []stageNode `yaml:"stages"`
 }
 
@@ -60,6 +59,7 @@ type stageNode struct {
 	ID           string              `yaml:"id,omitempty"`
 	Name         string              `yaml:"name"`
 	Kind         string              `yaml:"kind"`
+	Image        string              `yaml:"image,omitempty"`
 	Needs        []string            `yaml:"needs,omitempty"`
 	AllowFailure bool                `yaml:"allowFailure,omitempty"`
 	Gate         bool                `yaml:"gate,omitempty"`
@@ -102,8 +102,6 @@ type jobNode struct {
 
 // scriptNode 是脚本步骤的人类友好嵌套块(对标 Jenkins sh / 云效自定义命令)。
 type scriptNode struct {
-	// A nil or empty image is intentional: it resolves to the project default
-	// execution image at run time. All script commands run in containers.
 	Image    *string           `yaml:"image"`
 	Commands []string          `yaml:"commands,omitempty"`
 	Env      map[string]string `yaml:"env,omitempty"`
@@ -160,6 +158,7 @@ func Parse(data []byte) (pipeline.Config, error) {
 			ID:           strings.TrimSpace(sn.ID),
 			Name:         sn.Name,
 			Kind:         sn.Kind,
+			Image:        strings.TrimSpace(sn.Image),
 			Needs:        sn.Needs,
 			AllowFailure: sn.AllowFailure,
 			When:         when,
@@ -173,7 +172,7 @@ func Parse(data []byte) (pipeline.Config, error) {
 
 	// 复用领域校验 + 规范化(单一事实来源:与画布 PUT 走同一套规则)。
 	// 用 %w 双层挂链(ErrParse + 领域 ErrInvalidStage/ErrInvalidJob/...),便于上层精确映射状态码。
-	spec, err := pipeline.NormalizeSpec(pipeline.Spec{Stages: stages})
+	spec, err := pipeline.NormalizeSpec(pipeline.Spec{Image: strings.TrimSpace(d.Image), Stages: stages})
 	if err != nil {
 		return pipeline.Config{}, fmt.Errorf("%w: %w", ErrParse, err)
 	}
@@ -188,12 +187,13 @@ func Parse(data []byte) (pipeline.Config, error) {
 // Marshal 把 pipeline.Spec 序列化为人类友好的 `.pipewright.yml` 文档字节。
 // 与 Parse 往返一致:script 块从 Job.Config 的约定键重建;非约定键落回 config: 透传。
 func Marshal(spec pipeline.Spec) ([]byte, error) {
-	d := doc{Version: SchemaVersion, Stages: make([]stageNode, 0, len(spec.Stages))}
+	d := doc{Version: SchemaVersion, Image: strings.TrimSpace(spec.Image), Stages: make([]stageNode, 0, len(spec.Stages))}
 	for _, st := range spec.Stages {
 		sn := stageNode{
 			ID:           strings.TrimSpace(st.ID),
 			Name:         st.Name,
 			Kind:         st.Kind,
+			Image:        strings.TrimSpace(st.Image),
 			Needs:        nonEmpty(st.Needs),
 			AllowFailure: st.AllowFailure,
 			Gate:         st.Gate,
@@ -244,13 +244,16 @@ func Marshal(spec pipeline.Spec) ([]byte, error) {
 func jobConfig(jn jobNode) (map[string]any, error) {
 	cfg := map[string]any{}
 	if strings.TrimSpace(jn.Type) == "custom" && jn.Script != nil && len(jn.Script.Commands) > 0 {
-		return nil, errors.New("custom 任务的 commands 必须在库中的 custom node 配置, YAML 只能覆盖 image")
+		return nil, errors.New("custom 任务的 commands 必须在库中的 custom node 配置")
 	}
 	// 先放 config: 原样透传(字符串 KV),再让 script 块覆盖约定键。
 	for k, v := range jn.Config {
 		k = strings.TrimSpace(k)
 		if k == "" {
 			return nil, errors.New("config 键不能为空")
+		}
+		if strings.EqualFold(strings.TrimSpace(jn.Type), "script") && strings.EqualFold(k, "image") {
+			return nil, errors.New("job 级别不允许设置 image, 请在 pipeline 或 stage 级别设置")
 		}
 		if strings.TrimSpace(jn.Type) == "custom" && k == configKeyCommands {
 			return nil, errors.New("custom 任务的 commands 必须在库中的 custom node 配置, YAML 只能覆盖 image")
@@ -259,10 +262,8 @@ func jobConfig(jn jobNode) (map[string]any, error) {
 	}
 	if jn.Script != nil {
 		s := jn.Script
-		if s.Image == nil || strings.TrimSpace(*s.Image) == "" {
-			cfg[configKeyImage] = nil
-		} else {
-			cfg[configKeyImage] = strings.TrimSpace(*s.Image)
+		if s.Image != nil {
+			return nil, errors.New("job 级别不允许设置 script.image, 请在 pipeline 或 stage 级别设置 image")
 		}
 		if wd := strings.TrimSpace(s.WorkDir); wd != "" {
 			cfg[configKeyWorkDir] = wd
@@ -299,20 +300,6 @@ func splitConfig(cfg map[string]any) (*scriptNode, map[string]string) {
 	for k, v := range cfg {
 		sv := asString(v)
 		switch k {
-		case configKeyImage:
-			if v, ok := cfg[k].(string); ok {
-				if strings.TrimSpace(v) != "" {
-					image := v
-					script.Image = &image
-				} else {
-					script.Image = nil
-				}
-			} else if cfg[k] == nil {
-				script.Image = nil
-			} else {
-				rest[k] = sv
-			}
-			hasScript = true
 		case configKeyWorkDir:
 			if sv != "" {
 				script.WorkDir = sv

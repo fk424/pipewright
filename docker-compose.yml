@@ -11,6 +11,9 @@ services:
     image: ghcr.io/huangchengsir/pipewright:${PIPEWRIGHT_VERSION:-latest}
     container_name: pipewright
     restart: unless-stopped
+    # NAS 在 Pipewright 容器自己的 mount namespace 内挂载，不需要额外 volume。
+    cap_add:
+      - SYS_ADMIN
     ports:
       - "${PIPEWRIGHT_PORT:-8080}:8080"
     environment:

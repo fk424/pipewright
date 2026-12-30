@@ -382,7 +382,7 @@ func (b *Builder) runRecoveryStage(ctx context.Context, r *run.Run, stage pipeli
 				}
 				return e
 			case jb.Type == "push_image":
-				e := copyBuilder.runPushImageJob(nodeCtx, r, stage, jb, recorder, proj, settings, images)
+				e := copyBuilder.runPushImageJob(nodeCtx, r, stage, jb, recorder, proj, settings, images, pipeline.EffectiveScriptImage(stage.Image, settings))
 				if e == nil {
 					external = "verified"
 				}

@@ -17,6 +17,7 @@ const allGroups = computed(() => [
     sections: [
       { path: "/settings/servers", label: t("settingsHub.navServers") },
       { path: "/settings/docker", label: "Docker" },
+      { path: "/settings/eci", label: "阿里云 ECI" },
       { path: "/settings/kubernetes", label: "Kubernetes" },
       {
         path: "/settings/dns-providers",

@@ -13,6 +13,7 @@ import {
 import type {
   Credential,
   CredentialType,
+  CloudProvider,
   CreateCredentialInput,
   UpdateCredentialInput,
 } from "../../api/credentials";
@@ -50,9 +51,17 @@ const modalOpen = ref(false);
 const modalMode = ref<"add" | "edit">("add");
 const editingId = ref<string | null>(null);
 
-const form = ref({
+const form = ref<{
+  name: string
+  type: CredentialType
+  provider: string
+  scope: string
+  username: string
+  secret: string
+}>({
   name: "",
   type: "git_token" as CredentialType,
+  provider: "",
   scope: "",
   username: "",
   secret: "",
@@ -61,6 +70,7 @@ const form = ref({
 const formErrors = ref({
   name: "",
   type: "",
+  provider: "",
   scope: "",
   secret: "",
 });
@@ -291,6 +301,7 @@ const typeLabels = computed<Record<CredentialType, string>>(() => ({
   registry: t("settingsVault.typeRegistry"),
   dns_token: t("settingsVault.typeDnsToken"),
   generic_secret: t("settingsVault.typeGenericSecret"),
+  cloud: "云服务商",
 }));
 
 const idleCount = computed(
@@ -344,6 +355,7 @@ function openAddModal(): void {
   form.value = {
     name: "",
     type: "git_token",
+    provider: "",
     scope: "",
     username: "",
     secret: "",
@@ -364,6 +376,7 @@ function openEditModal(c: Credential): void {
   form.value = {
     name: c.name,
     type: c.type,
+    provider: c.provider ?? "",
     scope: c.scope,
     username: c.username,
     secret: "",
@@ -386,7 +399,7 @@ function closeModal(): void {
 // ─── form validation ─────────────────────────────────────────────────────────
 
 function clearFormErrors(): void {
-  formErrors.value = { name: "", type: "", scope: "", secret: "" };
+  formErrors.value = { name: "", type: "", provider: "", scope: "", secret: "" };
 }
 
 function validateForm(): boolean {
@@ -398,6 +411,14 @@ function validateForm(): boolean {
   }
   if (!form.value.type) {
     formErrors.value.type = t("settingsVault.valTypeRequired");
+    ok = false;
+  }
+  if (form.value.type === "cloud" && form.value.provider !== "aliyun") {
+    formErrors.value.provider = "请选择云服务商";
+    ok = false;
+  }
+  if (form.value.type === "cloud" && !form.value.username.trim()) {
+    formBanner.value = "AccessKey ID 不能为空";
     ok = false;
   }
   if (modalMode.value === "add" && !form.value.secret) {
@@ -439,6 +460,7 @@ async function handleFormSubmit(event?: Event): Promise<void> {
       const payload: CreateCredentialInput = {
         name: form.value.name.trim(),
         type: form.value.type,
+        provider: form.value.provider as CloudProvider || undefined,
         scope: form.value.scope.trim(),
         username: form.value.username.trim(),
         secret: form.value.secret,
@@ -1198,6 +1220,7 @@ watch(
                   'registry',
                   'dns_token',
                   'generic_secret',
+                  'cloud',
                 ] as CredentialType[]"
                 :key="opt"
                 type="button"
@@ -1236,19 +1259,31 @@ watch(
             />
           </div>
 
-          <!-- Secret — password type, never echoed back -->
+            <div v-if="form.type === 'cloud'" class="field">
+              <label class="field-label" for="cred-provider">云服务商</label>
+              <select id="cred-provider" v-model="form.provider" class="field-input" :class="{ 'field-input--error': formErrors.provider }" :disabled="formSubmitting || !formPermission.allowed.value">
+                <option value="">请选择云服务商</option>
+                <option value="aliyun">阿里云</option>
+              </select>
+              <span v-if="formErrors.provider" class="field-error" role="alert">{{ formErrors.provider }}</span>
+            </div>
+
+            <!-- Secret — password type, never echoed back -->
           <div
             v-if="
               form.type === 'git_token' ||
               form.type === 'git_http' ||
-              form.type === 'registry'
+               form.type === 'registry' ||
+               form.type === 'cloud'
             "
             class="field"
           >
             <label class="field-label" for="cred-username">
               {{
                 t(
-                  form.type === "registry"
+                  form.type === "cloud"
+                    ? "AccessKey ID"
+                    : form.type === "registry"
                     ? "settingsVault.registryUsername"
                     : "settingsVault.fieldGitUsername",
                 )
@@ -1269,7 +1304,9 @@ watch(
             />
             <span class="field-hint">{{
               t(
-                form.type === "registry"
+                form.type === "cloud"
+                  ? "AccessKey ID 用于调用阿里云 API"
+                  : form.type === "registry"
                   ? "settingsVault.registryUsernameOptional"
                   : "settingsVault.hintGitUsername",
               )
@@ -1280,7 +1317,9 @@ watch(
             <div class="field-label-row">
               <label class="field-label" for="cred-secret">
                 {{
-                  form.type === "registry"
+                  form.type === "cloud"
+                    ? "AccessKey Secret"
+                    : form.type === "registry"
                     ? t("settingsVault.registryPassword")
                     : modalMode === "add" && form.type === "git_http"
                       ? t("settingsVault.fieldSecretGitHttp")

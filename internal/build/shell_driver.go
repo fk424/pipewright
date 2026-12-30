@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -35,6 +36,63 @@ type shellDriver struct {
 }
 
 func (d *shellDriver) Binary() string { return d.bin }
+
+func (d *shellDriver) CloneInImage(ctx context.Context, image, repoURL, username, token, branch, commit, destination string) (*CloneResolved, error) {
+	ref := strings.TrimSpace(commit)
+	if ref == "" {
+		ref = strings.TrimSpace(branch)
+	}
+	if ref == "" {
+		ref = "HEAD"
+	}
+	env := []string{
+		"PIPEWRIGHT_REPO_URL=" + repoURL,
+		"PIPEWRIGHT_GIT_USERNAME=" + username,
+		"PIPEWRIGHT_GIT_TOKEN=" + token,
+		"PIPEWRIGHT_GIT_REF=" + ref,
+	}
+	script := `set -eu
+rm -rf /src/.git /src/.pipewright-commit-full /src/.pipewright-commit-short /src/.pipewright-commit-title /src/.pipewright-commit-author
+git init -q /src
+cd /src
+git remote add origin "$PIPEWRIGHT_REPO_URL"
+if [ -n "${PIPEWRIGHT_GIT_TOKEN:-}" ]; then
+  cat > /tmp/pipewright-askpass <<'EOF'
+#!/bin/sh
+case "$1" in
+  *Username*) printf '%s\n' "$PIPEWRIGHT_GIT_USERNAME" ;;
+  *) printf '%s\n' "$PIPEWRIGHT_GIT_TOKEN" ;;
+esac
+EOF
+  chmod 700 /tmp/pipewright-askpass
+  export GIT_ASKPASS=/tmp/pipewright-askpass
+  export GIT_TERMINAL_PROMPT=0
+fi
+git fetch --depth=1 --no-tags origin "$PIPEWRIGHT_GIT_REF"
+git checkout --detach -q FETCH_HEAD
+git rev-parse HEAD > /src/.pipewright-commit-full
+git rev-parse --short=7 HEAD > /src/.pipewright-commit-short
+git log -1 --format=%s > /src/.pipewright-commit-title
+git log -1 --format=%an > /src/.pipewright-commit-author
+rm -f /tmp/pipewright-askpass`
+	code, err := d.RunToolchain(ctx, image, destination, "/src", env, []string{"sh", "-ceu", script}, pipeline.Resource{}, ToolchainRunOptions{ClearEntrypoint: true}, nil)
+	if err != nil || code != 0 {
+		return nil, ErrCloneFailed
+	}
+	read := func(name string) string {
+		data, readErr := os.ReadFile(filepath.Join(destination, name))
+		if readErr != nil {
+			return ""
+		}
+		return strings.TrimSpace(string(data))
+	}
+	full := read(".pipewright-commit-full")
+	short := read(".pipewright-commit-short")
+	if len(full) < 7 || short == "" {
+		return nil, ErrCloneFailed
+	}
+	return &CloneResolved{CommitFull: full, CommitShort: short, CommitTitle: read(".pipewright-commit-title"), CommitAuthor: read(".pipewright-commit-author"), MetadataReady: true}, nil
+}
 
 func (d *shellDriver) command() Commander {
 	if d.bin != "docker" || d.dockerHost == nil {
@@ -128,6 +186,10 @@ func (d *shellDriver) RunToolchain(ctx context.Context, image, hostDir, workdir 
 		args = append(args, "--entrypoint=")
 		display = append(display, "--entrypoint=")
 	}
+	if opts.DockerCLI {
+		args = append(args, "-v", "/var/run/docker.sock:/var/run/docker.sock")
+		display = append(display, "-v", "/var/run/docker.sock:/var/run/docker.sock")
+	}
 	args = append(args, image)
 	args = append(args, cmd...)
 	display = append(display, image)
@@ -150,7 +212,7 @@ func (d *shellDriver) RunToolchain(ctx context.Context, image, hostDir, workdir 
 	args = append([]string{args[0], "--name", name}, args[1:]...)
 	display = append([]string{display[0], "--name", name}, display[1:]...)
 	emitCmd(onLine, d.bin, display)
-	code, err := d.command().Stream(ctx, d.bin, args, "", onLine)
+	code, err := d.command().Stream(ctx, d.bin, args, opts.Stdin, onLine)
 	if ctx.Err() != nil {
 		if cleanupErr := d.removeToolchainContainer(ctx, name, onLine); cleanupErr != nil {
 			return -1, errors.Join(ctx.Err(), cleanupErr)
@@ -163,6 +225,46 @@ func (d *shellDriver) RunToolchain(ctx context.Context, image, hostDir, workdir 
 		}
 	}
 	return code, err
+}
+
+// BuildInImage executes Docker's build command from the stage image. The
+// image must contain a Docker-compatible CLI; the daemon is the same daemon
+// selected by this driver through the mounted socket.
+func (d *shellDriver) BuildInImage(ctx context.Context, image, workspace, contextDir, dockerfile, localTag string, buildArgs, secretArgs []string, onLine func(string, string)) (int, error) {
+	df := "/src/Dockerfile"
+	if rel, err := filepath.Rel(workspace, dockerfile); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		df = filepath.Join("/src", rel)
+	} else if !filepath.IsAbs(dockerfile) {
+		df = filepath.Join("/src", dockerfile)
+	}
+	cmd := []string{"docker", "build", "-f", df, "-t", localTag}
+	for _, kv := range buildArgs {
+		cmd = append(cmd, "--build-arg", kv)
+	}
+	for _, kv := range secretArgs {
+		cmd = append(cmd, "--build-arg", kv)
+	}
+	ctxDir := "/src"
+	if rel, err := filepath.Rel(workspace, contextDir); err == nil && rel != "." {
+		ctxDir = filepath.Join("/src", rel)
+	}
+	cmd = append(cmd, ctxDir)
+	return d.RunToolchain(ctx, image, workspace, "/src", nil, cmd, pipeline.Resource{}, ToolchainRunOptions{ClearEntrypoint: true, DockerCLI: true}, onLine)
+}
+
+func (d *shellDriver) PushInImage(ctx context.Context, image, workspace, localTag, registryHost, remoteTag, username, password string, onLine func(string, string)) (int, error) {
+	if username != "" || password != "" {
+		login := []string{"docker", "login", registryHost, "-u", username, "--password-stdin"}
+		if code, err := d.RunToolchain(ctx, image, workspace, "/", nil, login, pipeline.Resource{}, ToolchainRunOptions{ClearEntrypoint: true, DockerCLI: true, Stdin: password}, onLine); err != nil || code != 0 {
+			return code, err
+		}
+	}
+	for _, cmd := range [][]string{{"docker", "tag", localTag, remoteTag}, {"docker", "push", remoteTag}} {
+		if code, err := d.RunToolchain(ctx, image, workspace, "/", nil, cmd, pipeline.Resource{}, ToolchainRunOptions{ClearEntrypoint: true, DockerCLI: true}, onLine); err != nil || code != 0 {
+			return code, err
+		}
+	}
+	return 0, nil
 }
 
 var errToolchainCleanup = errors.New("build: canceled toolchain container cleanup failed")

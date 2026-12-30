@@ -1,0 +1,2 @@
+ALTER TABLE project_runners ADD COLUMN IF NOT EXISTS resource_type TEXT NOT NULL DEFAULT '';
+ALTER TABLE project_runners ADD COLUMN IF NOT EXISTS resource_id TEXT NOT NULL DEFAULT '';

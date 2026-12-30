@@ -4,8 +4,6 @@ export interface DockerConnection {
   id: string
   name: string
   endpoint: string
-  enabled: boolean
-  default: boolean
   revision: number
   createdAt: number
   updatedAt: number
@@ -15,8 +13,6 @@ export interface DockerConnectionInput {
   id?: string
   name: string
   endpoint: string
-  enabled: boolean
-  default: boolean
   revision?: number
 }
 

@@ -182,8 +182,12 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 		}
 
 		needsBuild := len(scriptJobs) > 0 || len(buildImageJobs) > 0
+		// Source checkout is containerized when the pipeline/stage explicitly
+		// selects an execution image. Legacy source-only stages keep their
+		// metadata-only behavior until an image is configured.
+		hasSourceJob := hasGitSourceJob(stage) && strings.TrimSpace(stage.Image) != ""
 		// 没有任何可执行节点(script/build_image/deploy_ssh/notify)且无 post → 诚实占位放行。
-		if !needsBuild && !hasPushJob && !hasWriteFileJob && !hasPackageFilesJob && len(deployJobs) == 0 && len(notifyJobs) == 0 && len(stage.Post) == 0 && len(stage.Services) == 0 {
+		if !needsBuild && !hasSourceJob && !hasPushJob && !hasWriteFileJob && !hasPackageFilesJob && len(deployJobs) == 0 && len(notifyJobs) == 0 && len(stage.Post) == 0 && len(stage.Services) == 0 {
 			for _, jb := range stage.Jobs {
 				_ = rep.JobRunning(ctx, jb.ID)
 				jr := rep.JobReporter(jb.ID)
@@ -241,7 +245,7 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 			workspace string
 			commitTag = "latest"
 		)
-		if (needsBuild || hasPost || hasPushJob || needsDeployDefaults) && !(b.localContainerCLIUnavailable() && containerJobInStage(stage)) {
+		if (needsBuild || hasSourceJob || hasPost || hasPushJob || needsDeployDefaults) && !(b.localContainerCLIUnavailable() && containerJobInStage(stage)) {
 			if needsDeployDefaults {
 				_ = rep.Log(ctx, streamStdout, fmt.Sprintf("→ 解析部署环境 %q 的目标服务器…", r.Trigger.ResolvedEnvironment))
 			}
@@ -255,15 +259,8 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 				_ = rep.Log(ctx, streamStdout, fmt.Sprintf("· 部署环境 %q 的目标服务器配置已加载", r.Trigger.ResolvedEnvironment))
 			}
 		}
-		needStageWS := hasPost || (needsBuild && !hasJobDAG && !(b.localContainerCLIUnavailable() && containerJobInStage(stage)))
+		needStageWS := hasSourceJob || hasPost || (needsBuild && !hasJobDAG && !(b.localContainerCLIUnavailable() && containerJobInStage(stage)))
 		if needStageWS {
-			// A source stage is owned by the configured Runner. Reaching this
-			// controller executor means routing failed; never clone as a fallback.
-			if hasGitSourceJob(stage) {
-				log.Printf("[source-route] run=%s stage=%s reached controller checkout path; refusing local source checkout", r.ID, stage.ID)
-				_ = rep.Log(ctx, streamStderr, "source stage reached controller execution; controller checkout is disabled")
-				return run.ErrSourceUnavailable
-			}
 			log.Printf("[checkout-trace] stage workspace requested run=%s project=%s stage=%s needsBuild=%t hasPost=%t jobDAG=%t", r.ID, r.ProjectID, stage.ID, needsBuild, hasPost, hasJobDAG)
 			ws, mkErr := mkTempWorkspace()
 			if mkErr != nil {
@@ -273,9 +270,9 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 			workspace = ws
 			defer func() { _ = os.RemoveAll(workspace) }() // 宿主零污染
 
-			_ = rep.Log(ctx, streamStdout, "→ 中控执行源码 checkout（本阶段未使用远程 Runner）…")
+			_ = rep.Log(ctx, streamStdout, "→ 在执行镜像内 checkout 源码…")
 			log.Printf("[runner] project=%s stage=%s controller checkout", r.ProjectID, stage.ID)
-			resolved, cerr := b.cloneWithGitAuth(ctx, proj, r, workspace)
+			resolved, cerr := b.cloneWithGitAuthImage(ctx, proj, r, workspace, strings.TrimSpace(stage.Image))
 			if cerr != nil {
 				if errors.Is(ctx.Err(), context.Canceled) {
 					return run.ErrCanceled
@@ -318,6 +315,15 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 			// ── 既有路径(零行为变化):类型分组串行,共用单一阶段工作区 ──
 			// 步骤输出→下游变量(P1):同阶段 job 间经 $PIPEWRIGHT_ENV 文件传值,carriedEnv 累积注入后续 job(含部署节点)。
 			var carriedEnv []pipeline.BuildVar
+			if hasSourceJob {
+				for _, jb := range stage.Jobs {
+					if strings.TrimSpace(jb.Type) != "git_source" {
+						continue
+					}
+					_ = rep.JobRunning(ctx, jb.ID)
+					_ = rep.JobDone(ctx, jb.ID, run.StepSuccess)
+				}
+			}
 			if needsBuild {
 				for _, jb := range scriptJobs {
 					if canceled(ctx) {
@@ -332,7 +338,7 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 					_ = rep.JobRunning(ctx, jb.ID)
 					jrep := rep.JobReporter(jb.ID)
 					jsink := &reporterSink{rep: jrep}
-					step, verr := scriptStepFromJob(jb, settings)
+					step, verr := scriptStepFromJobWithImage(jb, settings, stage.Image)
 					if verr != nil {
 						_ = jrep.Log(ctx, streamStderr, fmt.Sprintf("script job「%s」配置无效:%v", jb.Name, verr))
 						_ = rep.JobDone(ctx, jb.ID, run.StepFailed)
@@ -374,7 +380,7 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 						imageRep.job = jb // Grouped legacy stages may have empty job IDs.
 					}
 					jsink := &reporterSink{rep: jrep}
-					if err := b.runBuildImageJob(ctx, jsink, jrep, jb, stage.Name, proj, settings, r.Trigger.ResolvedEnvironment, r.Trigger.Branch, workspace, commitTag, imageBuildConsumedByPush(stage, jb), imageJobLocalTag(proj, r.ID, stage.ID, jb.ID, commitTag), stage.ID); err != nil {
+					if err := b.runBuildImageJob(ctx, jsink, jrep, jb, stage.Name, proj, settings, r.Trigger.ResolvedEnvironment, r.Trigger.Branch, workspace, commitTag, imageBuildConsumedByPush(stage, jb), imageJobLocalTag(proj, r.ID, stage.ID, jb.ID, commitTag), stage.ID, pipeline.EffectiveScriptImage(stage.Image, settings)); err != nil {
 						_ = rep.JobDone(ctx, jb.ID, run.StepFailed)
 						return err
 					}
@@ -400,7 +406,7 @@ func NewStageExecutor(b *Builder, reportSink TestReportSink) dagrun.StageExecuto
 					return ErrNoContainerCLI
 				}
 				_ = rep.JobRunning(ctx, jb.ID)
-				err := b.runPushImageJob(ctx, r, stage, jb, rep.JobReporter(jb.ID), proj, settings, images)
+				err := b.runPushImageJob(ctx, r, stage, jb, rep.JobReporter(jb.ID), proj, settings, images, pipeline.EffectiveScriptImage(stage.Image, settings))
 				status := run.StepSuccess
 				if err != nil {
 					status = run.StepFailed
@@ -621,7 +627,7 @@ func (b *Builder) runStageJobsDAG(
 			case isDeployJob(jb.Type):
 				return b.runDeployJobWithEnvironment(ctx, jrep, jb, r, proj, settings, upstreamEnv, stage)
 			case strings.TrimSpace(jb.Type) == "push_image":
-				return b.runPushImageJob(ctx, r, stage, jb, jrep, proj, settings, images)
+				return b.runPushImageJob(ctx, r, stage, jb, jrep, proj, settings, images, pipeline.EffectiveScriptImage(stage.Image, settings))
 			case strings.TrimSpace(jb.Type) == "notify":
 				b.runNotifyJob(ctx, jrep, jb, r)
 				return nil
@@ -680,7 +686,7 @@ func (b *Builder) runStageJobsDAG(
 
 // cloneJobWorkspace 为单个 job 克隆一份独立的临时工作区(并发安全),并恢复本 run 已归档的上游产物。
 // 返回 (workspace, commitTag, cleanup, err);调用方务必在用完后调用 cleanup()。失败时已自行清理。
-func (b *Builder) cloneJobWorkspace(ctx context.Context, r *run.Run, proj *project.Project, rep dagrun.StageReporter) (string, string, func(), error) {
+func (b *Builder) cloneJobWorkspace(ctx context.Context, r *run.Run, proj *project.Project, rep dagrun.StageReporter, executionImage ...string) (string, string, func(), error) {
 	log.Printf("[checkout-trace] cloneJobWorkspace start run=%s project=%s", r.ID, r.ProjectID)
 	if shared := recoveryShared(ctx); shared != "" {
 		if err := b.restoreNodeInputs(ctx, shared); err != nil {
@@ -703,7 +709,7 @@ func (b *Builder) cloneJobWorkspace(ctx context.Context, r *run.Run, proj *proje
 	cleanup := func() { _ = os.RemoveAll(ws) }
 	log.Printf("[checkout-trace] cloneJobWorkspace checkout run=%s path=%s", r.ID, ws)
 
-	resolved, cerr := b.cloneWithGitAuth(ctx, proj, r, ws)
+	resolved, cerr := b.cloneWithGitAuthImage(ctx, proj, r, ws, executionImage...)
 	if cerr != nil {
 		cleanup()
 		if errors.Is(ctx.Err(), context.Canceled) {
@@ -747,14 +753,14 @@ func (b *Builder) runScriptJobIsolated(
 	upstreamEnv []pipeline.BuildVar,
 	reportSink TestReportSink,
 ) ([]pipeline.BuildVar, error) {
-	ws, _, cleanup, err := b.cloneJobWorkspace(ctx, r, proj, rep)
+	ws, _, cleanup, err := b.cloneJobWorkspace(ctx, r, proj, rep, strings.TrimSpace(stage.Image))
 	if err != nil {
 		return nil, err
 	}
 	defer cleanup()
 	before := scanRecoveryWorkspace(ctx, ws)
 
-	step, verr := scriptStepFromJob(jb, settings)
+	step, verr := scriptStepFromJobWithImage(jb, settings, stage.Image)
 	if verr != nil {
 		_ = rep.Log(ctx, streamStderr, fmt.Sprintf("script job「%s」配置无效:%v", jb.Name, verr))
 		return nil, ErrBuildFailed
@@ -795,12 +801,12 @@ func (b *Builder) runBuildImageJobIsolated(
 	settings *pipeline.Settings,
 	hasPushJob bool,
 ) error {
-	ws, commitTag, cleanup, err := b.cloneJobWorkspace(ctx, r, proj, rep)
+	ws, commitTag, cleanup, err := b.cloneJobWorkspace(ctx, r, proj, rep, strings.TrimSpace(stage.Image))
 	if err != nil {
 		return err
 	}
 	defer cleanup()
-	return b.runBuildImageJob(ctx, sink, rep, jb, stage.Name, proj, settings, r.Trigger.ResolvedEnvironment, r.Trigger.Branch, ws, commitTag, hasPushJob || imageBuildConsumedByPush(stage, jb), imageJobLocalTag(proj, r.ID, stage.ID, jb.ID, commitTag), stage.ID)
+	return b.runBuildImageJob(ctx, sink, rep, jb, stage.Name, proj, settings, r.Trigger.ResolvedEnvironment, r.Trigger.Branch, ws, commitTag, hasPushJob || imageBuildConsumedByPush(stage, jb), imageJobLocalTag(proj, r.ID, stage.ID, jb.ID, commitTag), stage.ID, pipeline.EffectiveScriptImage(stage.Image, settings))
 }
 
 // runDeployJob 执行一个 deploy_ssh 节点:把本 run 已产出的产物经 SSH 部署到节点配置的目标机
@@ -1020,7 +1026,7 @@ func (b *Builder) resolveChannel(ctx context.Context, ref string) (id, name stri
 // 显式 push_image 由推送节点执行;否则保留环境仓库自动推送。镜像源引用不可变,
 // 并记来源 ID,供并行/跨阶段推送选择。其它产物(jar/dist)直接 emit。
 // 边界:docker build 上下文沿用工作区根(子目录上下文 = 后续);buildCommand 覆盖工具链默认命令 = 后续。
-func (b *Builder) runBuildImageJob(ctx context.Context, sink run.StepSink, rep dagrun.StageReporter, jb pipeline.Job, stageName string, proj *project.Project, settings *pipeline.Settings, envName, branch, workspace, commitTag string, hasPushJob bool, imageTag, stageID string) error {
+func (b *Builder) runBuildImageJob(ctx context.Context, sink run.StepSink, rep dagrun.StageReporter, jb pipeline.Job, stageName string, proj *project.Project, settings *pipeline.Settings, envName, branch, workspace, commitTag string, hasPushJob bool, imageTag, stageID, executionImage string) error {
 	cfg := configBuildConfig(jb, projectBuildVars(settings, envName))
 
 	cacheable := cfg.ArtifactType == pipeline.ArtifactJAR || cfg.ArtifactType == pipeline.ArtifactDist
@@ -1029,7 +1035,15 @@ func (b *Builder) runBuildImageJob(ctx context.Context, sink run.StepSink, rep d
 		cfg.Cache = pipeline.Cache{Enabled: cc.enabled, Paths: cc.paths}
 		b.restoreJobCache(ctx, rep, jb, branch, workspace, defaultBuildCache(settings))
 	}
-	localTag, art, berr := b.build(ctx, sink, 0, proj, cfg, workspace, commitTag, imageTag)
+	if strings.TrimSpace(executionImage) == "" {
+		localTag, art, berr := b.build(ctx, sink, 0, proj, cfg, workspace, commitTag, imageTag)
+		return b.finishBuildImageJob(ctx, sink, rep, jb, stageName, proj, settings, envName, branch, workspace, commitTag, hasPushJob, imageTag, stageID, localTag, art, berr, cacheable, "")
+	}
+	localTag, art, berr := b.build(ctx, sink, 0, proj, cfg, workspace, commitTag, imageTag, executionImage)
+	return b.finishBuildImageJob(ctx, sink, rep, jb, stageName, proj, settings, envName, branch, workspace, commitTag, hasPushJob, imageTag, stageID, localTag, art, berr, cacheable, executionImage)
+}
+
+func (b *Builder) finishBuildImageJob(ctx context.Context, sink run.StepSink, rep dagrun.StageReporter, jb pipeline.Job, stageName string, proj *project.Project, settings *pipeline.Settings, envName, branch, workspace, commitTag string, hasPushJob bool, imageTag, stageID, localTag string, art *run.Artifact, berr error, cacheable bool, executionImage string) error {
 	if berr != nil {
 		if errors.Is(ctx.Err(), context.Canceled) {
 			return run.ErrCanceled
@@ -1052,7 +1066,7 @@ func (b *Builder) runBuildImageJob(ctx context.Context, sink run.StepSink, rep d
 		registry := b.resolveRegistry(settings, envName)
 		switch {
 		case registry != nil:
-			remoteTag, digest, perr := b.push(ctx, sink, 0, localTag, registry, proj, commitTag)
+			remoteTag, digest, perr := b.push(ctx, sink, 0, localTag, registry, proj, commitTag, executionImage, workspace)
 			if perr != nil {
 				if errors.Is(ctx.Err(), context.Canceled) {
 					return run.ErrCanceled
@@ -1254,8 +1268,12 @@ func (b *Builder) collectOneFileArtifact(ctx context.Context, workspace, rel, sl
 // scriptStepFromJob 从画布 job.Config 构造一条 script 步骤(image + 多行 commands + 可选 workDir)。
 // image 缺失/null/空时使用项目默认执行镜像;commands 全空 → 错误(诚实失败,不静默跳过)。
 func scriptStepFromJob(jb pipeline.Job, settings *pipeline.Settings) (pipeline.PipelineStep, error) {
+	return scriptStepFromJobWithImage(jb, settings, "")
+}
+
+func scriptStepFromJobWithImage(jb pipeline.Job, settings *pipeline.Settings, configuredImage string) (pipeline.PipelineStep, error) {
 	ctx := templateContext(jb.Config)
-	image := pipeline.EffectiveScriptImage(renderTemplate(cfgString(jb.Config, "image"), ctx), settings)
+	image := pipeline.EffectiveScriptImage(renderTemplate(configuredImage, ctx), settings)
 	// 自定义节点(templated):有 commandTemplate 则渲染 {{参数}} 作命令;否则用原始 commands。
 	rawCmds := cfgString(jb.Config, "commands")
 	if tpl := cfgString(jb.Config, "commandTemplate"); tpl != "" {

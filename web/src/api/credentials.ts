@@ -13,12 +13,14 @@
 
 import { http, type HttpOptions } from './http'
 
-export type CredentialType = 'git_token' | 'git_http' | 'ssh_key' | 'ssh_password' | 'registry' | 'dns_token' | 'generic_secret'
+export type CredentialType = 'git_token' | 'git_http' | 'ssh_key' | 'ssh_password' | 'registry' | 'dns_token' | 'generic_secret' | 'cloud'
+export type CloudProvider = 'aliyun'
 
 export interface Credential {
   id: string
   name: string
   type: CredentialType
+  provider?: CloudProvider | ''
   scope: string
   username: string
   /** Server-computed mask, e.g. "ghp_••••a91f" — never plaintext. */
@@ -39,6 +41,7 @@ export interface Credential {
 export interface CreateCredentialInput {
   name: string
   type: CredentialType
+  provider?: CloudProvider
   scope: string
   username?: string
   /** Plaintext secret — sent once on creation, never returned by the server. */

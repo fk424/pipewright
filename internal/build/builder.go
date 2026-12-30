@@ -498,7 +498,7 @@ func (b *Builder) build(ctx context.Context, sink run.StepSink, ordinal int, pro
 			}
 		}
 		localTag := localTagPrefix + "/" + slug + ":" + commitTag
-		if len(imageTags) > 0 {
+		if len(imageTags) > 0 && strings.TrimSpace(imageTags[0]) != "" {
 			localTag = imageTags[0]
 		}
 		if !validLocalImageReference(localTag) {
@@ -507,7 +507,13 @@ func (b *Builder) build(ctx context.Context, sink run.StepSink, ordinal int, pro
 		run.RecordExecution(sink, run.ExecutionReal)
 		var code int
 		var err error
-		if remote, ok := b.driver.(WorkspaceBuilder); ok {
+		if len(imageTags) > 1 {
+			if execution, ok := b.driver.(ExecutionImageDriver); ok {
+				code, err = execution.BuildInImage(ctx, imageTags[1], workspace, contextDir, dockerfile, localTag, buildArgs, secretArgs, onLine)
+			} else {
+				return "", nil, errors.New("执行镜像驱动不支持 Docker CLI")
+			}
+		} else if remote, ok := b.driver.(WorkspaceBuilder); ok {
 			code, err = remote.BuildWorkspace(ctx, workspace, contextDir, dockerfile, localTag, buildArgs, secretArgs, onLine)
 		} else {
 			code, err = b.driver.Build(ctx, contextDir, dockerfile, localTag, buildArgs, secretArgs, onLine)
@@ -567,12 +573,12 @@ func (b *Builder) build(ctx context.Context, sink run.StepSink, ordinal int, pro
 }
 
 // push 执行镜像推送(3-5):login(口令经 stdin)→ tag → push → inspect 取推送后 digest。
-func (b *Builder) push(ctx context.Context, sink run.StepSink, ordinal int, localTag string, registry *pipeline.ImageRegistry, proj *project.Project, commitTag string) (string, string, error) {
+func (b *Builder) push(ctx context.Context, sink run.StepSink, ordinal int, localTag string, registry *pipeline.ImageRegistry, proj *project.Project, commitTag string, executionImage ...string) (string, string, error) {
 	target, err := resolveImagePushTarget(nil, registry, proj, commitTag)
 	if err != nil {
 		return "", "", err
 	}
-	return b.pushImageTarget(ctx, sink, ordinal, localTag, target)
+	return b.pushImageTarget(ctx, sink, ordinal, localTag, target, executionImage...)
 }
 
 // The copy is used only for script invocation; the shared builder and its driver
@@ -665,6 +671,10 @@ func (b *Builder) revealToken(credID string) string {
 
 // cloneWithGitAuth retains the managed generation until Clone has really returned.
 func (b *Builder) cloneWithGitAuth(ctx context.Context, proj *project.Project, r *run.Run, destination string) (*CloneResolved, error) {
+	return b.cloneWithGitAuthImage(ctx, proj, r, destination)
+}
+
+func (b *Builder) cloneWithGitAuthImage(ctx context.Context, proj *project.Project, r *run.Run, destination string, executionImage ...string) (*CloneResolved, error) {
 	auth, release, err := vault.AcquireGitAuth(ctx, b.vault, proj.CredentialID)
 	if err != nil {
 		if vault.IsManagedGitError(err) || ctx.Err() != nil {
@@ -691,7 +701,16 @@ func (b *Builder) cloneWithGitAuth(ctx context.Context, proj *project.Project, r
 	if hasExecution && ex.Snapshot().CommitSHA != "" {
 		commit = ex.Snapshot().CommitSHA
 	}
-	resolved, err := b.cloner.Clone(ctx, proj.RepoURL, auth.Username, auth.Token, r.Trigger.Branch, commit, destination)
+	var resolved *CloneResolved
+	if len(executionImage) > 0 && strings.TrimSpace(executionImage[0]) != "" {
+		checkout, ok := b.driver.(SourceCheckoutDriver)
+		if !ok {
+			return nil, errors.New("执行镜像驱动不支持容器内 git checkout")
+		}
+		resolved, err = checkout.CloneInImage(ctx, executionImage[0], proj.RepoURL, auth.Username, auth.Token, r.Trigger.Branch, commit, destination)
+	} else {
+		resolved, err = b.cloner.Clone(ctx, proj.RepoURL, auth.Username, auth.Token, r.Trigger.Branch, commit, destination)
+	}
 	if err == nil && active && source.CommitSHA != "" && (resolved == nil || !strings.EqualFold(resolved.CommitFull, source.CommitSHA)) {
 		return nil, run.ErrSourceUnavailable
 	}

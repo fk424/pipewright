@@ -33,6 +33,8 @@ const (
 	TypeSSHPassword   = "ssh_password"   // SSH 登录密码(非 PEM);SSH 层据 looksLikePEM 自动按密码认证
 	TypeDNSToken      = "dns_token"      // DNS 提供商 API 凭据(单字串:Cloudflare token / 「ID,Secret」);掩码走 default 全打点
 	TypeGenericSecret = "generic_secret" // 通用单值敏感信息(应用密钥、数据库密码等)
+	TypeCloud         = "cloud"
+	ProviderAliyun    = "aliyun"
 )
 
 // 领域错误。错误体永不含明文/密文/master key。
@@ -44,7 +46,8 @@ var (
 	// ErrInvalidType 表示类型枚举非法。
 	ErrInvalidType = errors.New("vault: invalid credential type")
 	// ErrEmptySecret 表示创建/轮换时 secret 为空。
-	ErrEmptySecret = errors.New("vault: secret must not be empty")
+	ErrEmptySecret   = errors.New("vault: secret must not be empty")
+	ErrEmptyUsername = errors.New("vault: username must not be empty")
 	// ErrEmptyName 表示名称为空。
 	ErrEmptyName       = errors.New("vault: name must not be empty")
 	ErrInvalidUsername = errors.New("vault: invalid registry username")
@@ -58,6 +61,7 @@ type Credential struct {
 	ID          string
 	Name        string
 	Type        string
+	Provider    string
 	Scope       string
 	Username    string
 	MaskedValue string
@@ -70,6 +74,7 @@ type Credential struct {
 type CreateInput struct {
 	Name     string
 	Type     string
+	Provider string
 	Scope    string
 	Username string
 	Secret   string
@@ -141,7 +146,7 @@ func (s *service) configured() bool { return s.key != nil }
 // validateType 校验类型枚举。
 func validateType(t string) error {
 	switch t {
-	case TypeGitToken, TypeGitHTTP, TypeSSHKey, TypeRegistry, TypeSSHPassword, TypeDNSToken, TypeGenericSecret:
+	case TypeGitToken, TypeGitHTTP, TypeSSHKey, TypeRegistry, TypeSSHPassword, TypeDNSToken, TypeGenericSecret, TypeCloud:
 		return nil
 	default:
 		return ErrInvalidType
@@ -160,6 +165,12 @@ func (s *service) Create(in CreateInput) (*Credential, error) {
 	}
 	if in.Secret == "" {
 		return nil, ErrEmptySecret
+	}
+	if in.Type == TypeCloud && in.Provider != ProviderAliyun {
+		return nil, ErrInvalidType
+	}
+	if in.Type == TypeCloud && strings.TrimSpace(in.Username) == "" {
+		return nil, ErrEmptyUsername
 	}
 	if in.Type == TypeRegistry {
 		var err error
@@ -193,9 +204,9 @@ func (s *service) Create(in CreateInput) (*Credential, error) {
 			return err
 		}
 		_, err := q.ExecContext(ctx,
-			`INSERT INTO credentials (id, name, type, scope, username, ciphertext, masked_value, last_used_at, created_at, updated_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
-			id, in.Name, in.Type, in.Scope, strings.TrimSpace(in.Username), sealed, masked, nowStr, nowStr,
+			`INSERT INTO credentials (id, name, type, provider, scope, username, ciphertext, masked_value, last_used_at, created_at, updated_at)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+			id, in.Name, in.Type, in.Provider, in.Scope, strings.TrimSpace(in.Username), sealed, masked, nowStr, nowStr,
 		)
 		if err != nil {
 			return err
@@ -213,6 +224,7 @@ func (s *service) Create(in CreateInput) (*Credential, error) {
 		ID:          id,
 		Name:        in.Name,
 		Type:        in.Type,
+		Provider:    in.Provider,
 		Scope:       in.Scope,
 		Username:    strings.TrimSpace(in.Username),
 		MaskedValue: masked,
@@ -230,7 +242,7 @@ func (s *service) List() ([]Credential, error) {
 		return nil, err
 	}
 	rows, err := configstate.Queryer(s.context(), s.db).QueryContext(s.context(),
-		`SELECT id, name, type, scope, username, masked_value, last_used_at, created_at FROM credentials WHERE `+predicate.SQL+` ORDER BY created_at DESC, id`, predicate.Args...)
+		`SELECT id, name, type, provider, scope, username, masked_value, last_used_at, created_at FROM credentials WHERE `+predicate.SQL+` ORDER BY created_at DESC, id`, predicate.Args...)
 	if err != nil {
 		return nil, fmt.Errorf("vault: list credentials: %w", err)
 	}
@@ -387,11 +399,11 @@ func (s *service) Update(id string, in UpdateInput) (*Credential, error) {
 	}
 
 	// 先取出当前行(需 type 以便在轮换 secret 时重算掩码)。
-	var name, credType, scope, username, masked string
+	var name, credType, provider, scope, username, masked string
 	var oldSealed []byte
 	err := configstate.Queryer(s.context(), s.db).QueryRowContext(s.context(),
-		`SELECT name, type, scope, username, masked_value, ciphertext FROM credentials WHERE id = ?`, id,
-	).Scan(&name, &credType, &scope, &username, &masked, &oldSealed)
+		`SELECT name, type, provider, scope, username, masked_value, ciphertext FROM credentials WHERE id = ?`, id,
+	).Scan(&name, &credType, &provider, &scope, &username, &masked, &oldSealed)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -416,6 +428,9 @@ func (s *service) Update(id string, in UpdateInput) (*Credential, error) {
 			return nil, ErrInvalidUsername
 		}
 		username = strings.TrimSpace(*in.Username)
+	}
+	if credType == TypeCloud && username == "" {
+		return nil, ErrEmptyUsername
 	}
 	if credType == TypeRegistry {
 		plaintext, err := open(s.key, oldSealed)
@@ -619,7 +634,7 @@ func (s *service) getView(id string) (*Credential, error) {
 		return nil, err
 	}
 	row := configstate.Queryer(s.context(), s.db).QueryRowContext(s.context(),
-		`SELECT id, name, type, scope, username, masked_value, last_used_at, created_at
+		`SELECT id, name, type, provider, scope, username, masked_value, last_used_at, created_at
 		 FROM credentials WHERE id = ?`, id,
 	)
 	c, err := scanCredential(row)
@@ -694,7 +709,7 @@ func scanCredential(sc scanner) (*Credential, error) {
 	var c Credential
 	var lastUsedStr sql.NullString
 	var createdStr string
-	if err := sc.Scan(&c.ID, &c.Name, &c.Type, &c.Scope, &c.Username, &c.MaskedValue, &lastUsedStr, &createdStr); err != nil {
+	if err := sc.Scan(&c.ID, &c.Name, &c.Type, &c.Provider, &c.Scope, &c.Username, &c.MaskedValue, &lastUsedStr, &createdStr); err != nil {
 		return nil, err
 	}
 	created, err := time.Parse(time.RFC3339, createdStr)

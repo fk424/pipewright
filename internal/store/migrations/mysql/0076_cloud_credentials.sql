@@ -1,0 +1,1 @@
+ALTER TABLE credentials ADD COLUMN provider VARCHAR(64) NOT NULL DEFAULT '';

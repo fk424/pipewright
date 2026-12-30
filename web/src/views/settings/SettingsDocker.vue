@@ -27,7 +27,7 @@ const visibleConnections = computed(() => connections.value)
 const modalOpen = ref(false)
 const modalMode = ref<'add' | 'edit'>('add')
 const editingId = ref<string | null>(null)
-const form = ref<DockerConnectionInput>({ name: '', endpoint: 'tcp://build-dind:2375', enabled: true, default: false })
+const form = ref<DockerConnectionInput>({ name: '', endpoint: 'tcp://build-dind:2375' })
 const formErrors = ref({ name: '', endpoint: '' })
 const formBanner = ref('')
 const formSubmitting = ref(false)
@@ -69,7 +69,7 @@ async function load(): Promise<void> {
 }
 
 function resetForm(): void {
-  form.value = { name: '', endpoint: 'tcp://build-dind:2375', enabled: true, default: false }
+  form.value = { name: '', endpoint: 'tcp://build-dind:2375' }
   formErrors.value = { name: '', endpoint: '' }
   formBanner.value = ''
 }
@@ -84,7 +84,7 @@ function openAdd(): void {
 function openEdit(connection: DockerConnection): void {
   modalMode.value = 'edit'
   editingId.value = connection.id
-  form.value = { id: connection.id, name: connection.name, endpoint: connection.endpoint, enabled: connection.enabled, default: connection.default, revision: connection.revision }
+  form.value = { id: connection.id, name: connection.name, endpoint: connection.endpoint, revision: connection.revision }
   formErrors.value = { name: '', endpoint: '' }
   formBanner.value = ''
   modalOpen.value = true
@@ -117,6 +117,7 @@ async function submit(): Promise<void> {
     formSubmitting.value = false
   }
 }
+
 
 function openDelete(connection: DockerConnection): void {
   deleting.value = connection
@@ -191,7 +192,7 @@ onBeforeUnmount(() => { generation++; request.abort() })
       <ul v-else class="docker-list">
         <li v-for="connection in connections" :key="connection.id" class="docker-row">
             <div class="docker-main">
-              <div class="docker-name">{{ connection.name }} <span v-if="connection.default" class="default-badge">默认</span><span v-if="!connection.enabled" class="disabled-badge">已停用</span></div>
+              <div class="docker-name">{{ connection.name }}</div>
               <div class="docker-addr mono">{{ connection.endpoint }}</div>
               <div v-if="testResults[connection.id]" class="test-result" :class="testResults[connection.id].ok ? 'test-result--ok' : 'test-result--fail'" role="status">
                 <template v-if="testResults[connection.id].ok">✓ 连接正常<span v-if="testResults[connection.id].version"> · Docker {{ testResults[connection.id].version }}</span><span v-if="testResults[connection.id].platform"> · {{ testResults[connection.id].platform }}</span></template>
@@ -215,8 +216,6 @@ onBeforeUnmount(() => { generation++; request.abort() })
           <form @submit.prevent="submit">
             <label class="field"><span class="field-label">名称</span><input v-model="form.name" class="field-input" placeholder="build-dind" autocomplete="off"><span v-if="formErrors.name" class="field-error">{{ formErrors.name }}</span></label>
             <label class="field"><span class="field-label">Docker daemon 地址</span><input v-model="form.endpoint" class="field-input mono" placeholder="tcp://build-dind:2375" autocomplete="off"><span class="field-help">例如 `unix:///var/run/docker.sock` 或 `tcp://build-dind:2375`。</span><span v-if="formErrors.endpoint" class="field-error">{{ formErrors.endpoint }}</span></label>
-            <label class="check-field"><input v-model="form.default" type="checkbox"> <span>设为默认连接</span></label>
-            <label class="check-field"><input v-model="form.enabled" type="checkbox"> <span>启用此连接</span></label>
             <div class="modal-actions"><button type="button" class="btn-ghost" :disabled="formSubmitting" @click="closeModal">取消</button><button type="submit" class="btn-primary" :disabled="formSubmitting">{{ formSubmitting ? '保存中…' : '保存' }}</button></div>
           </form>
         </div>
@@ -252,7 +251,7 @@ onBeforeUnmount(() => { generation++; request.abort() })
 .panel--loading { opacity: .7; }.panel-head { display: flex; justify-content: space-between; padding: var(--settings-panel-header); border-bottom: 1px solid var(--color-border); color: var(--color-dim); font-size: var(--text-label); font-weight: 600; }.panel-meta { color: var(--color-faint); font-weight: 500; }
 .skel-row { padding: 16px 18px; }.skel-bar { height: 16px; border-radius: 4px; background: linear-gradient(90deg, var(--color-border) 25%, transparent 50%, var(--color-border) 75%); background-size: 200% 100%; animation: skel 1.4s ease-in-out infinite; } @keyframes skel { to { background-position: -200% 0; } }
 .empty-row { padding: var(--settings-empty-padding); color: var(--color-faint); text-align: center; font-size: var(--text-label); }
-.docker-list { list-style: none; }.docker-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 16px 18px; border-bottom: 1px solid var(--color-border); flex-wrap: wrap; }.docker-row:last-child { border-bottom: 0; }.docker-main { min-width: 0; display: flex; flex-direction: column; gap: 5px; }.docker-name { color: var(--color-text); font-size: var(--text-body); font-weight: 600; }.docker-addr { color: var(--color-faint); font-size: var(--text-label); word-break: break-all; }.mono { font-family: var(--font-mono, ui-monospace, monospace); }.default-badge, .disabled-badge { display: inline-block; margin-left: 8px; padding: 2px 7px; border-radius: 999px; color: var(--color-primary); background: color-mix(in oklch, var(--color-primary) 12%, transparent); font-size: 11px; font-weight: 600; vertical-align: 2px; }.disabled-badge { color: var(--color-faint); background: var(--color-card-2); }.docker-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }.test-result { margin-top: 4px; font-size: var(--settings-label-size); }.test-result--ok { color: var(--color-success, #2e8b57); }.test-result--fail { color: var(--color-danger, #d4503e); }
+.docker-list { list-style: none; }.docker-row { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; padding: 16px 18px; border-bottom: 1px solid var(--color-border); flex-wrap: wrap; }.docker-row:last-child { border-bottom: 0; }.docker-main { min-width: 0; display: flex; flex-direction: column; gap: 5px; }.docker-name { color: var(--color-text); font-size: var(--text-body); font-weight: 600; }.docker-addr { color: var(--color-faint); font-size: var(--text-label); word-break: break-all; }.mono { font-family: var(--font-mono, ui-monospace, monospace); }.default-badge { display: inline-block; margin-left: 8px; padding: 2px 7px; border-radius: 999px; color: var(--color-primary); background: color-mix(in oklch, var(--color-primary) 12%, transparent); font-size: 11px; font-weight: 600; vertical-align: 2px; }.docker-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }.test-result { margin-top: 4px; font-size: var(--settings-label-size); }.test-result--ok { color: var(--color-success, #2e8b57); }.test-result--fail { color: var(--color-danger, #d4503e); }
 .modal-backdrop { position: fixed; inset: 0; z-index: 100; display: flex; align-items: center; justify-content: center; padding: 24px; background: color-mix(in oklch, var(--color-text) 40%, transparent); }.modal { width: 100%; max-width: 460px; display: flex; flex-direction: column; gap: 16px; padding: var(--settings-dialog-padding); border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); box-shadow: var(--shadow-lg, 0 24px 60px rgba(0,0,0,.24)); }.modal-title { color: var(--color-text); font-size: var(--settings-dialog-title-size); font-weight: 600; }.modal-text { color: var(--color-dim); font-size: var(--settings-text-size); line-height: 1.5; }.field { display: flex; flex-direction: column; gap: 6px; margin-bottom: 14px; }.field-label { color: var(--color-dim); font-size: var(--settings-label-size); font-weight: 500; }.field-input { min-height: var(--settings-control-height); padding: 8px 12px; color: var(--color-text); background: var(--color-bg, var(--color-surface)); border: 1px solid var(--color-border); border-radius: var(--radius-sm); font-size: var(--settings-text-size); }.field-input:focus { outline: none; border-color: var(--color-primary); }.field-help { color: var(--color-faint); font-size: var(--settings-help-size); }.field-error { color: var(--color-danger, #d4503e); font-size: var(--settings-help-size); }.check-field { display: flex; align-items: center; gap: 8px; color: var(--color-dim); font-size: var(--settings-label-size); margin-bottom: 12px; }.modal-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 4px; }
 @media (max-width: 640px) { .section-head { flex-direction: column; }.btn-primary { width: 100%; justify-content: center; }.docker-actions { width: 100%; justify-content: flex-start; } }
 </style>

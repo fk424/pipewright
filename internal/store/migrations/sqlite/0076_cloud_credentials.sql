@@ -1,0 +1,1 @@
+ALTER TABLE credentials ADD COLUMN provider TEXT NOT NULL DEFAULT '';
